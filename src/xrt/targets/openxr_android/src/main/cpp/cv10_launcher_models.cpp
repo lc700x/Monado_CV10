@@ -194,7 +194,10 @@ ControllerModels::discover(XrSession session, const std::array<XrPath, 2> &hands
 		path_info.topLevelUserPaths = hands.data();
 		XrPath hand = XR_NULL_PATH;
 		if (XR_SUCCEEDED(user_path(model.handle, &path_info, &hand)) &&
-		    std::find(hands.begin(), hands.end(), hand) != hands.end() && load(session, model)) {
+		    std::find(hands.begin(), hands.end(), hand) != hands.end() &&
+		    std::none_of(models.begin(), models.end(), [hand](const auto &m) { return m.hand == hand; }) &&
+		    load(session, model)) {
+			model.hand = hand;
 			models.push_back(model);
 		} else {
 			release(model);

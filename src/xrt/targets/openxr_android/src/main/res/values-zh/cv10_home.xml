@@ -90,6 +90,8 @@
     <string name="desk_sample">获取测试样例</string>
     <string name="desk_manage">手机手柄与左右手</string>
     <string name="desk_kit">Huawei 6DoF 套件</string>
+    <string name="desk_kit_usb_allow">允许访问6DoF Kit</string>
+    <string name="desk_kit_usbhelp">请允许访问 6DoF Gaming Kit Par-CG012，以便头显相机与双手柄进行 6DoF 定位。</string>
     <string name="desk_samplehelp">还没有 XR 应用时，可用 Khronos hello_xr 检查左右眼画面。</string>
     <string name="desk_details">项目信息与开源许可</string>
     <string name="desk_update">检查更新</string>

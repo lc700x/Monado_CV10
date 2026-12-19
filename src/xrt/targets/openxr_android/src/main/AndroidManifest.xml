@@ -132,7 +132,7 @@
         <service
             android:name=".Cv10KitTrackingService"
             android:exported="false"
-            android:foregroundServiceType="camera" />
+            android:foregroundServiceType="camera|connectedDevice" />
 
         <receiver
             android:name=".Cv10KitUsbReceiver"

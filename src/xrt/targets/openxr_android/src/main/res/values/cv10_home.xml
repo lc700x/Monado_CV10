@@ -90,6 +90,8 @@
     <string name="desk_sample">Get the test app</string>
     <string name="desk_manage">Phone controller and handedness</string>
     <string name="desk_kit">Huawei 6DoF kit</string>
+    <string name="desk_kit_usb_allow">Allow 6DoF Kit access</string>
+    <string name="desk_kit_usbhelp">Allow access to 6DoF Gaming Kit Par-CG012 so the headset camera and controllers can track in 6DoF.</string>
     <string name="desk_samplehelp">Use Khronos hello_xr to check both eyes if you don’t have an XR app yet.</string>
     <string name="desk_details">Project and open-source licenses</string>
     <string name="desk_update">Check for updates</string>

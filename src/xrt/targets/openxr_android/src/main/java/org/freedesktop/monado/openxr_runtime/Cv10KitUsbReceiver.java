@@ -13,6 +13,11 @@ public final class Cv10KitUsbReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
+        if ("org.cv10.monado.SELECT_ROUTE".equals(action)) {
+            Cv10KitTrackingService.selectRoute(context, intent.getStringExtra("mode"));
+            Cv10KitTrackingService.autoStart(context);
+            return;
+        }
         boolean attached = UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action);
         boolean permission = action != null && action.endsWith(".KIT_USB_PERMISSION");
         if (!attached && !permission) return;

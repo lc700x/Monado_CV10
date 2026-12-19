@@ -181,7 +181,7 @@ def bundledKitAssets = layout.buildDirectory.dir('generated/cv10-kit-sdk-assets'
 if (cv10KitSdkAssets) {
     def sdkAssets = rootProject.file(cv10KitSdkAssets)
     def requiredAssets = ['libarvr_slam.so', 'hand-config.bin', 'SDmmm1_fp16_480_640.om', 'libc++_shared.so',
-                          'libhiai_ir.so', 'libhiai.so', 'libhcl.so', 'libhiai_hcl_model_runtime.so', 'libVR6Dof.so', 'libcpucl.so',
+                          'libhiai_ir.so', 'libhiai.so', 'libhcl.so', 'libhiai_hcl_model_runtime.so', 'libVR6Dof.so', 'libctrl3dof.so', 'libcpucl.so',
                           'blob_detector.tflite']
         .collect { "cv10-kit-sdk/${it}".toString() }
     if (cv10SnpeSdk) requiredAssets.add('cv10-kit-sdk/SDmmm1_fp16_480_640_htp.dlc')

@@ -24,7 +24,7 @@ final class Cv10KitHands implements AutoCloseable {
     private static final String CONFIG_HASH = "75de7b935b0ac46b9cd32542aaaf62df806ef129b3146356cce11617ae8bdec3";
     private static final String MODEL = "SDmmm1_fp16_480_640.om";
     private static final String SNPE_MODEL = "SDmmm1_fp16_480_640_htp.dlc";
-    private static final String SNPE_MODEL_HASH = "8a700c4bbf9bdacf63eabf180c0e97744403a75a9f41933cb429909255031eae";
+    private static final String SNPE_MODEL_HASH = "13fcd86da14567e912908ca2ecc19c797d58e7a8258f2739aaea7861e56ba984";
     private static final long APK_LIMIT = 512L * 1024 * 1024;
     private static final String[][] ASSETS = {
         {"libc++_shared.so", "d5d0588bbc3c1c8f25b890ba6a97694dc8fe3d4dce7fbc5204107c1342034282"},
@@ -33,12 +33,16 @@ final class Cv10KitHands implements AutoCloseable {
         {"libhcl.so", "0a1c66da42f48bbede3a5f63f4db5c89687dec9916199e088ef405fd77d1a5dc"},
         {"libhiai_hcl_model_runtime.so", "3adb6242e85ab575fe3bf91e0284b1f705af099e6963d8e64a2a015667cb8103"},
         {"libVR6Dof.so", "92020423ca33b2bf7aa147db64dfc0449aaac926d8273c6f7d595440fea49aee"},
+        {"libctrl3dof.so", "3feb7d8be965952743d461ee249cc040e9fd30f8be6067cc07f3d4ca72f6b41f"},
         {MODEL, "46977ccfdc5ad935e30d42962b79cbd252b76bd3856dfd9c6151ff062f7f7aeb"},
     };
 
     private long session;
+    private long leftImuTime, rightImuTime;
+    private long lastRawFrameNumber = -1;
+    private int monotonicFrameNumber;
 
-    private static File directory(Context context) { return new File(context.getFilesDir(), "cv10-6dof-hand-sdk"); }
+    static File directory(Context context) { return new File(context.getFilesDir(), "cv10-6dof-hand-sdk"); }
 
     static boolean configured(Context context) {
         if (context == null || !new File(context.getApplicationInfo().nativeLibraryDir, "libhiai.so").isFile()) return false;
@@ -123,6 +127,18 @@ final class Cv10KitHands implements AutoCloseable {
     private static synchronized File require(Context context, String name, String expected) throws IOException {
         File folder = directory(context);
         File stored = new File(folder, name);
+        if (name.equals(SNPE_MODEL) && stored.isFile()) {
+            try {
+                verify(stored, expected);
+                return stored;
+            } catch (IOException previousModel) {
+                // Upgrade the app-private DLC when the bundled model changes.
+                // install() verifies its hash before atomically replacing it.
+                try (InputStream input = Cv10KitAssets.open(context, name)) {
+                    install(input, folder, name, expected);
+                }
+            }
+        }
         if (!stored.isFile()) {
             try (InputStream input = Cv10KitAssets.open(context, name)) {
                 install(input, folder, name, expected);
@@ -156,17 +172,37 @@ final class Cv10KitHands implements AutoCloseable {
     }
 
     void push(Cv10KitReport.Hand hand, boolean right) throws IOException {
+        // Locator head reports repeat the most recent ~100 Hz controller sample.
+        // The OEM filter requires each side's timestamp to advance; duplicates
+        // are rejected with ReceiveImu dt=0 and needlessly flood its input path.
+        if (hand.deviceNs == (right ? rightImuTime : leftImuTime)) return;
         check("Hand IMU", nativeImu(session, right, hand.deviceNs, hand.ax, hand.ay, hand.az,
                 hand.gx, hand.gy, hand.gz));
+        if (right) rightImuTime = hand.deviceNs;
+        else leftImuTime = hand.deviceNs;
     }
 
     boolean push(Cv10KitReport.StereoFrame image) throws IOException {
         Cv10KitReport.Frame frame = image.frame;
-        int result = nativeStereo(session, frame.deviceNs, (int) frame.frameNumber, frame.exposureUs,
+        int packNumber = nextFrameNumber(frame.frameNumber);
+        int result = nativeStereo(session, frame.deviceNs, packNumber, frame.exposureUs,
                 frame.frameMarker == 0, image.camera0, image.camera1, null);
-        if (result == 1) return false;
+        // The OEM module returns -1 for some alternating short-exposure frames.
+        // Treat that as a dropped frame so one rejection does not tear down the tracker.
+        if (result == 1 || result == -1 || result == -22) return false;
         check("Hand stereo", result);
         return true;
+    }
+
+    private int nextFrameNumber(long rawFrameNumber) {
+        if (lastRawFrameNumber >= 0) {
+            long delta = rawFrameNumber - lastRawFrameNumber;
+            monotonicFrameNumber += (delta > 0 && delta <= 300) ? (int) delta : 1;
+        } else {
+            monotonicFrameNumber = 1;
+        }
+        lastRawFrameNumber = rawFrameNumber;
+        return monotonicFrameNumber;
     }
 
     int poses(long deviceNs, byte[] out) { return nativePoses(session, deviceNs, out); }

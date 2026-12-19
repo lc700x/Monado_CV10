@@ -49,7 +49,8 @@ public final class Cv10ControllerReader {
         simulation = Cv10SimulationSettings.preferences(context);
         mapping = new Cv10Cf20Mapping(context);
         launcherInput = address != null ? new Cv10ControllerLauncherInput(context,
-                this::oneShotEnabled, this::togglePositionCalibration, mapping::homePulse) : null;
+                this::oneShotEnabled, this::togglePositionCalibration,
+                () -> Cv10ControllerLauncherInput.openSpatialHome(context)) : null;
         link = address != null ? new Cv10ControllerLink(context, address, new Cv10ControllerLink.Listener() {
             @Override
             public void onReady(boolean ready) {

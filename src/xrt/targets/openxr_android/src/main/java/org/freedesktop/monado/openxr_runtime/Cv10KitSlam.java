@@ -24,6 +24,8 @@ final class Cv10KitSlam implements AutoCloseable {
             "2268ff5e2b26e67da395af6c57980f15f23e6199c4cb942d5fb959b3eb9b46a9";
 
     private long session;
+    private long lastRawFrameNumber = -1;
+    private int monotonicFrameNumber;
 
     private static File module(Context context) {
         return new File(context.getFilesDir(), SDK_MODULE);
@@ -146,8 +148,20 @@ final class Cv10KitSlam implements AutoCloseable {
 
     void push(Cv10KitReport.StereoFrame stereo) throws IOException {
         Cv10KitReport.Frame frame = stereo.frame;
-        check("Y8 stereo", nativeStereo(session, frame.deviceNs, (int) frame.frameNumber, frame.exposureUs,
+        int packNumber = nextFrameNumber(frame.frameNumber);
+        check("Y8 stereo", nativeStereo(session, frame.deviceNs, packNumber, frame.exposureUs,
                 frame.frameMarker == 0, stereo.camera0, stereo.camera1));
+    }
+
+    private int nextFrameNumber(long rawFrameNumber) {
+        if (lastRawFrameNumber >= 0) {
+            long delta = rawFrameNumber - lastRawFrameNumber;
+            monotonicFrameNumber += (delta > 0 && delta <= 300) ? (int) delta : 1;
+        } else {
+            monotonicFrameNumber = 1;
+        }
+        lastRawFrameNumber = rawFrameNumber;
+        return monotonicFrameNumber;
     }
 
     Cv10KitReport.HeadPose readPose(byte[] pose) {
@@ -190,6 +204,54 @@ final class Cv10KitSlam implements AutoCloseable {
         if (active != 0) check("SLAM stop/deinit", nativeClose(active));
     }
 
+    static int usbClearHalt(int fd, int endpoint) {
+        if (fd < 0) return -22;
+        try {
+            System.loadLibrary("cv10-kit-slam");
+            return nativeUsbClearHalt(fd, endpoint);
+        } catch (UnsatisfiedLinkError unavailable) {
+            return -38;
+        }
+    }
+
+    static int usbReset(int fd) {
+        if (fd < 0) return -22;
+        try {
+            System.loadLibrary("cv10-kit-slam");
+            return nativeUsbReset(fd);
+        } catch (UnsatisfiedLinkError unavailable) {
+            return -38;
+        }
+    }
+
+    static long usbBulkRingOpen(int fd, int endpoint, int payloadSize, int depth) {
+        if (fd < 0) return 0;
+        try {
+            System.loadLibrary("cv10-kit-slam");
+            return nativeUsbBulkRingOpen(fd, endpoint, payloadSize, depth);
+        } catch (UnsatisfiedLinkError unavailable) {
+            return 0;
+        }
+    }
+
+    static long usbInterruptRingOpen(int fd, int endpoint, int payloadSize, int depth) {
+        if (fd < 0) return 0;
+        try {
+            System.loadLibrary("cv10-kit-slam");
+            return nativeUsbInterruptRingOpen(fd, endpoint, payloadSize, depth);
+        } catch (UnsatisfiedLinkError unavailable) {
+            return 0;
+        }
+    }
+
+    static int usbBulkRingRead(long handle, byte[] destination, int timeoutMs) {
+        return handle == 0 ? -22 : nativeUsbBulkRingRead(handle, destination, timeoutMs);
+    }
+
+    static void usbBulkRingClose(long handle) {
+        if (handle != 0) nativeUsbBulkRingClose(handle);
+    }
+
     private static native long nativeOpen(String library, byte[] parameters) throws IOException;
     private static native int nativeImu(long session, long ns, float ax, float ay, float az, float gx, float gy,
             float gz);
@@ -197,4 +259,10 @@ final class Cv10KitSlam implements AutoCloseable {
             byte[] left, byte[] right);
     private static native int nativePose(long session, byte[] destination);
     private static native int nativeClose(long session);
+    private static native int nativeUsbClearHalt(int fd, int endpoint);
+    private static native int nativeUsbReset(int fd);
+    private static native long nativeUsbBulkRingOpen(int fd, int endpoint, int payloadSize, int depth);
+    private static native long nativeUsbInterruptRingOpen(int fd, int endpoint, int payloadSize, int depth);
+    private static native int nativeUsbBulkRingRead(long handle, byte[] destination, int timeoutMs);
+    private static native void nativeUsbBulkRingClose(long handle);
 }

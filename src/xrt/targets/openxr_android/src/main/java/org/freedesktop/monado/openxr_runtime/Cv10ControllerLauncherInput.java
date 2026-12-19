@@ -25,6 +25,10 @@ final class Cv10ControllerLauncherInput {
     }
     static final String EVENT = "org.freedesktop.monado.cv10.LAUNCHER_CONTROLLER_EVENT";
     private static final String REQUEST = "org.freedesktop.monado.cv10.LAUNCHER_CONTROLLER_REQUEST";
+    static final String BATTERY_EVENT = "org.freedesktop.monado.cv10.BATTERY_STATUS";
+    static final String BATTERY_KIT_LEFT = "kit_left";
+    static final String BATTERY_KIT_RIGHT = "kit_right";
+    static final String BATTERY_CF20 = "cf20";
     static final String KIND = "kind";
     static final String START_TIME = "start_time";
     static final int CONNECTED = 1;
@@ -53,6 +57,7 @@ final class Cv10ControllerLauncherInput {
     volatile int connectionGeneration;
     volatile int recenterGeneration;
     private boolean receivedReport;
+    private long lastBatteryPublish;
     private boolean homeDown;
     private long homeStart;
     private long pendingHome;
@@ -82,6 +87,35 @@ final class Cv10ControllerLauncherInput {
 
     static void requestState(Context context) {
         context.sendBroadcast(new Intent(REQUEST).setPackage(context.getPackageName()));
+    }
+
+    /** Publishes kit-controller battery levels to the spatial launcher process. */
+    static void publishKitBattery(Context context, int left, int right) {
+        Intent event = new Intent(BATTERY_EVENT).setPackage(context.getPackageName())
+                .putExtra(BATTERY_KIT_LEFT, left)
+                .putExtra(BATTERY_KIT_RIGHT, right);
+        context.sendBroadcast(event);
+    }
+
+    /** Publishes the active CF20 battery level to the spatial launcher process. */
+    static void publishCf20Battery(Context context, int battery) {
+        Intent event = new Intent(BATTERY_EVENT).setPackage(context.getPackageName())
+                .putExtra(BATTERY_CF20, battery);
+        context.sendBroadcast(event);
+    }
+
+    static void openSpatialHome(Context context) {
+        Context app = context.getApplicationContext();
+        Intent intent = new Intent(app, Cv10SpatialLauncherActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                app.startActivity(intent);
+            } catch (RuntimeException error) {
+                android.util.Log.w("Cv10ControllerLauncherInput", "Cannot open 3D Home", error);
+            }
+        });
     }
 
     void onReady(boolean ready) {
@@ -133,6 +167,11 @@ final class Cv10ControllerLauncherInput {
         }
         homeDown = pressed;
         receivedReport = true;
+        long batteryNow = SystemClock.elapsedRealtime();
+        if (batteryNow - lastBatteryPublish >= 2_000L) {
+            lastBatteryPublish = batteryNow;
+            publishCf20Battery(context, report.battery);
+        }
 
         if (report.isTouched()) {
             if (touchStart == 0) {
@@ -194,7 +233,7 @@ final class Cv10ControllerLauncherInput {
         Intent event = new Intent(EVENT).setPackage(context.getPackageName())
                 .putExtra(KIND, kind).putExtra(START_TIME, started);
         if (kind != RECENTER) {
-            if (kind == HOME) homeAction.run();
+            if (kind == HOME) handler.post(homeAction);
             context.sendBroadcast(event);
             return;
         }

@@ -2,6 +2,7 @@
 package org.freedesktop.monado.openxr_runtime
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import android.app.PendingIntent
 import android.content.*
 import android.hardware.display.DisplayManager
 import android.hardware.usb.UsbManager
@@ -151,6 +152,7 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         dm.registerDisplayListener(this, ui)
         val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED); addAction(packageName + ".CV10_USB")
+            addAction(packageName + ".KIT_USB_PERMISSION")
         }
         androidx.core.content.ContextCompat.registerReceiver(this, changes, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         Cv10KitTrackingService.autoStart(this)
@@ -222,7 +224,7 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }, LinearLayout.LayoutParams(-1,-2))
     }
     private lateinit var deviceCards: LinearLayout
-    private fun card(title: Int, description: String, label: Int, action: () -> Unit) {
+    private fun card(title: Int, description: String, label: Int, secondary: Pair<Int, () -> Unit>? = null, action: () -> Unit) {
         val content = LinearLayout(this).apply { orientation = 1; setPadding(dp(20),dp(16),dp(20),dp(12)) }
         content.addView(ImageView(this).apply {
             setImageResource(R.drawable.cv10_nav_glasses); setColorFilter(getColor(R.color.cv10_ui_primary))
@@ -230,6 +232,9 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         },LinearLayout.LayoutParams(dp(60),dp(56)))
         content.addView(TextView(this).apply { setTextColor(getColor(R.color.cv10_ui_ink)); setText(title); textSize=22f; setTypeface(typeface,1) })
         line(description,content); button(getString(label),content,true,action)
+        secondary?.let { (secondaryLabel, secondaryAction) ->
+            button(getString(secondaryLabel), content, false, secondaryAction)
+        }
         deviceCards.addView(MaterialCardView(this).apply {
             radius=dp(20).toFloat(); cardElevation=0f; strokeWidth=0
             setCardBackgroundColor(getColor(R.color.cv10_ui_tint)); addView(content)
@@ -334,6 +339,26 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     internal fun link(url: String) {
         try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) } catch (_: ActivityNotFoundException) { message(getString(S.desk_browser)) }
     }
+    private fun findKitDevice() = usb.deviceList.values.firstOrNull {
+        it.vendorId == Cv10KitReport.VENDOR_ID && it.productId == Cv10KitReport.PRODUCT_ID
+    }
+    private fun requestKitUsbPermission() {
+        val kit = findKitDevice()
+        if (kit == null) {
+            message(getString(S.desk_kit_usbhelp))
+            return
+        }
+        if (usb.hasPermission(kit)) {
+            Toast.makeText(this, S.desk_granted, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val grant = Intent(packageName + ".KIT_USB_PERMISSION").setPackage(packageName)
+        try {
+            usb.requestPermission(kit, PendingIntent.getBroadcast(this, 0, grant, PendingIntent.FLAG_IMMUTABLE))
+        } catch (failure: RuntimeException) {
+            message(failure.message ?: getString(S.desk_kit_usbhelp))
+        }
+    }
     private fun installed(pkg: String) = try { packageManager.getApplicationInfo(pkg,0); true } catch (_: android.content.pm.PackageManager.NameNotFoundException) { false }
     private fun deviceColumn() = if (resources.configuration.screenWidthDp >= 720)
         LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-1,-2)
@@ -361,12 +386,11 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             promptedGlass = glass.deviceId
             Cv10UsbAccess.request(this,usb,glass)
         }
-        val kitDevice = usb.deviceList.values.firstOrNull {
-            it.vendorId == Cv10KitReport.VENDOR_ID && it.productId == Cv10KitReport.PRODUCT_ID
-        }
+        val kitDevice = findKitDevice()
+        val kitAllowed = kitDevice != null && usb.hasPermission(kitDevice)
         val kitStatus = when {
             kitDevice == null -> getString(S.desk_absent)
-            !usb.hasPermission(kitDevice) -> getString(S.desk_denied)
+            !kitAllowed -> getString(S.desk_denied)
             Cv10KitTrackingService.busy() -> "Tracking"
             else -> "Ready"
         }
@@ -386,11 +410,8 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         displayedStatus = state
         page.removeAllViews(); heading(S.desk_device)
         line(getString(S.desk_panel) + " · " + output, page)
-        if (Cv10VrRecording.supported()) {
-            button(getString(S.cv10_screenshot)) { MonadoView.captureCv10Screenshot(this) }
-            button(getString(recordLabel)) { Cv10VrRecording.toggle(this, true) }.isEnabled = Cv10VrRecording.buttonEnabled()
-            if (Cv10VrRecording.isWaiting()) line(getString(org.freedesktop.monado.auxiliary.R.string.cv10_video_waiting))
-        }
+        // Screenshot/recording shortcuts live on the in-session phone pad
+        // (they need an app in the foreground), not on this desktop page.
         val audioChoice = getString(if (headsetAudio) S.desk_audio_headset else S.desk_audio_default)
         button(getString(S.desk_audio) + " · " + audioChoice) { selectAudioOutput() }
         if (audioRestore) {
@@ -400,23 +421,25 @@ class Cv10HomeActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         } else if (headsetAudio && !audioAccess) line(getString(S.desk_audio_authorize))
         deviceCards = LinearLayout(this).apply { orientation = if (resources.configuration.screenWidthDp >= 720) 0 else 1 }
         page.addView(deviceCards)
+        val kitPrompt: Pair<Int, () -> Unit>? =
+            if (kitDevice != null && !kitAllowed) S.desk_kit_usb_allow to ::requestKitUsbPermission else null
         when {
-            !checked && brokerSlow -> card(S.desk_guide,getString(S.desk_slow),S.desk_select) {
+            !checked && brokerSlow -> card(S.desk_guide,getString(S.desk_slow),S.desk_select, kitPrompt) {
                 if (!Cv10RuntimeBroker.open(this)) link("https://play.google.com/store/apps/details?id="+BROKER)
             }
-            !checked -> card(S.desk_guide,getString(S.desk_check),S.desk_retry,::queryBroker)
-            active != packageName && !installed(BROKER) && !installed("org.khronos.openxr.system_runtime_broker") -> card(S.desk_guide,getString(S.desk_brokerhelp),S.desk_install) {
+            !checked -> card(S.desk_guide,getString(S.desk_check),S.desk_retry, kitPrompt, ::queryBroker)
+            active != packageName && !installed(BROKER) && !installed("org.khronos.openxr.system_runtime_broker") -> card(S.desk_guide,getString(S.desk_brokerhelp),S.desk_install, kitPrompt) {
                 MaterialAlertDialogBuilder(this).setTitle(S.desk_install).setMessage(S.desk_brokerhelp)
                     .setPositiveButton("Google Play") { _,_ -> link("https://play.google.com/store/apps/details?id="+BROKER) }
                     .setNeutralButton(S.desk_nostore) { _,_ -> link("https://github.com/RayforLoy/Monado_CV10/releases/download/v0.1.4-rc.6/Khronos-OpenXR-Runtime-Broker-1.0.0.apk") }.show()
             }
-            active != packageName -> card(S.desk_guide,getString(S.desk_selecthelp,packageName),S.desk_select) {
+            active != packageName -> card(S.desk_guide,getString(S.desk_selecthelp,packageName),S.desk_select, kitPrompt) {
                 if (!Cv10RuntimeBroker.open(this)) link("https://github.com/RayforLoy/Monado_CV10/releases/download/v0.1.4-rc.6/Khronos-OpenXR-Runtime-Broker-1.0.0.apk")
             }
-            glass == null -> card(S.desk_connect,getString(S.desk_cablehelp),S.desk_howto) { message(getString(S.desk_cablehelp)+"\n\n"+getString(S.desk_displayhelp)) }
-            !allowed -> card(S.desk_usb,getString(S.desk_usbhelp),S.desk_usb) { Cv10UsbAccess.request(this,usb,glass) }
-            panel == null -> card(S.desk_external,getString(S.desk_displayhelp),S.desk_system) { displaySettings() }
-            else -> card(S.desk_ready,getString(S.desk_readyhelp),S.desk_open) { nav.selectedItemId=APPS }
+            glass == null -> card(S.desk_connect,getString(S.desk_cablehelp),S.desk_howto, kitPrompt) { message(getString(S.desk_cablehelp)+"\n\n"+getString(S.desk_displayhelp)) }
+            !allowed -> card(S.desk_usb,getString(S.desk_usbhelp),S.desk_usb, kitPrompt) { Cv10UsbAccess.request(this,usb,glass) }
+            panel == null -> card(S.desk_external,getString(S.desk_displayhelp),S.desk_system, kitPrompt) { displaySettings() }
+            else -> card(S.desk_ready,getString(S.desk_readyhelp),S.desk_open, kitPrompt) { nav.selectedItemId=APPS }
         }
         val readings = LinearLayout(this).apply {
             orientation = 1; setPadding(dp(16),dp(16),dp(12),dp(12))

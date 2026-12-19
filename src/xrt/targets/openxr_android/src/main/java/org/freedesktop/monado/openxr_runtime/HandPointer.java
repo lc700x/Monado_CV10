@@ -6,12 +6,15 @@ import org.freedesktop.monado.openxr_runtime.GyroPose.Rotation;
 final class HandPointer {
     record Sample(Rotation orientation, int epoch) {}
     private final double lateral;
-    private Rotation sensor, neutral, displayed;
-    private long last, heldSince;
+    private Rotation sensor, neutral, displayed, worldOffset;
+    private long last, heldSince, lastAlignNs;
     private int epoch;
     private double bx, by, bz, still;
     private double lastUpX, lastUpY, lastUpZ;
+    private double anchoredYaw;
+    private long nowNs;
     private boolean centered;
+    private boolean absolute;
 
     HandPointer(boolean right) {
         // Y700 pitch-up capture: the left sensor rotates around -Y and the right around +Y.
@@ -26,6 +29,7 @@ final class HandPointer {
     synchronized Sample step(long time, double ax, double ay, double az, double gx, double gy, double gz, boolean pressed) {
         double dt = (time - last) * 1e-9;
         last = time;
+        nowNs = time;
         double g = Math.sqrt(ax * ax + ay * ay + az * az);
         boolean gravity = g > 8.7 && g < 10.9;
         if (gravity) { lastUpX = ax / g; lastUpY = ay / g; lastUpZ = az / g; }
@@ -64,7 +68,7 @@ final class HandPointer {
             centered = false;
         } else if (heldSince == 0) {
             heldSince = time;
-        } else if (!centered && time - heldSince >= 700_000_000L && gravity && speed2 < 0.16) {
+        } else if (!absolute && !centered && time - heldSince >= 700_000_000L && gravity && speed2 < 0.16) {
             center(ax / g, ay / g, az / g);
             centered = true;
         }
@@ -77,12 +81,73 @@ final class HandPointer {
         } else {
             displayed = relative;
         }
-        return new Sample(displayed, epoch);
+        return new Sample(orientation(), epoch);
+    }
+
+    /** Current world-aligned orientation, or the local ray before the first optical anchor. */
+    synchronized Rotation orientation() {
+        Rotation local = displayed == null ? new Rotation(0, 0, 0, 1) : displayed;
+        Rotation world = worldOffset == null ? local : worldOffset.multiply(local).normalized();
+        // Optical lost: the IMU cannot observe yaw, so integrating it makes the
+        // controller spin in place. Keep the last optically anchored yaw and let
+        // pitch/roll keep following the IMU.
+        if (lastAlignNs != 0 && System.nanoTime() - lastAlignNs > 250_000_000L) {
+            world = holdYaw(world, anchoredYaw);
+        }
+        return world;
+    }
+
+    /** 3DoF IMU orientation (gravity aligned, own yaw frame), xyzw. */
+    synchronized Rotation localOrientation() {
+        return displayed == null ? new Rotation(0, 0, 0, 1) : displayed;
+    }
+
+    /**
+     * Latch the fixed mounting rotation from the 3DoF sensor frame into the HMD
+     * world frame at the first valid optical lock, then keep it. Later optical
+     * samples only refresh the timestamp and anchored yaw; snapping the frame
+     * every sample would fight PostureFusion's Euler-offset blend.
+     */
+    synchronized Rotation anchorToOptical(Rotation optical) {
+        if (optical == null || displayed == null) return orientation();
+        if (worldOffset == null) {
+            worldOffset = optical.multiply(displayed.inverse()).normalized();
+        }
+        lastAlignNs = System.nanoTime();
+        anchoredYaw = yawOf(orientation());
+        return orientation();
+    }
+
+    private static double[] rotate(Rotation q, double x, double y, double z) {
+        double qx = q.x(), qy = q.y(), qz = q.z(), qw = q.w();
+        double tx = 2 * (qy * z - qz * y);
+        double ty = 2 * (qz * x - qx * z);
+        double tz = 2 * (qx * y - qy * x);
+        return new double[] {x + qw * tx + qy * tz - qz * ty,
+                y + qw * ty + qz * tx - qx * tz,
+                z + qw * tz + qx * ty - qy * tx};
+    }
+
+    private static double yawOf(Rotation q) {
+        double[] forward = rotate(q, 0, 0, -1);
+        return Math.atan2(-forward[0], -forward[2]);
+    }
+
+    private static Rotation holdYaw(Rotation q, double target) {
+        double delta = target - yawOf(q);
+        while (delta > Math.PI) delta -= 2 * Math.PI;
+        while (delta < -Math.PI) delta += 2 * Math.PI;
+        return Rotation.fromVector(0, delta, 0).multiply(q);
+    }
+
+    /** 6DoF supplies an absolute orientation, so HOME recenter must leave it untouched. */
+    synchronized void setAbsolute(boolean value) {
+        absolute = value;
     }
 
     /** Recenter on the latest gravity observation (HOME long-press path). */
     synchronized void recenter() {
-        if (sensor == null || neutral == null) return;
+        if (absolute || sensor == null || neutral == null) return;
         if (lastUpX == 0 && lastUpY == 0 && lastUpZ == 0) return;
         center(lastUpX, lastUpY, lastUpZ);
     }
@@ -101,6 +166,8 @@ final class HandPointer {
                 a, b, c, 0, x, y, z, 0, b*z-c*y, c*x-a*z, a*y-b*x, 0}).normalized();
         sensor = neutral;
         displayed = null;
+        worldOffset = null;
+        lastAlignNs = 0;
         epoch = (epoch + 1) & 0xffff;
     }
 }

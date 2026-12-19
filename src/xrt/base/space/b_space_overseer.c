@@ -1109,16 +1109,13 @@ b_space_overseer_recenter_local_pair(struct xrt_space_overseer *xso,
 	/*
 	 * Calculate new offsets for the spaces.
 	 *
-	 * Systems without a driver stage pose (CV10 3DoF: the stage space is an
-	 * overseer-managed null space) have no real floor to stay level with.
-	 * For those, recenter like Meta's lying-down mode: keep the full current
-	 * head orientation, pitch included, instead of projecting the gaze onto
-	 * the floor. The world then tilts to wherever the head is actually
-	 * facing right now. Driver stage systems keep the flat yaw-only reset.
+	 * The OEM HOME gesture is a yaw reset (libvrsdk: hvrTrackingResetYaw /
+	 * Helmet::resetYaw), so always project the gaze onto the floor and keep
+	 * the horizon level. Keeping the head pitch here tilted the world when
+	 * HOME was pressed while looking up or down, which moved the screen off
+	 * its expected height.
 	 */
-	struct u_space *ustage = u_space(uso->base.semantic.stage);
-	bool flat_recenter = !(ustage != NULL && space_is_offset_compatible(ustage));
-	if (flat_recenter) {
+	{
 		// Project the actual forward ray onto the floor, also when the headset is rolled.
 		const struct xrt_vec3 forward = {0, 0, -1}, up = {0, 1, 0};
 		struct xrt_vec3 gaze;
@@ -1126,6 +1123,8 @@ b_space_overseer_recenter_local_pair(struct xrt_space_overseer *xso,
 		if (gaze.x * gaze.x + gaze.z * gaze.z < 0.0001f) goto err_unlock;
 		math_quat_from_angle_vector(atan2f(-gaze.x, -gaze.z), &up, &rel.pose.orientation);
 	}
+
+	struct u_space *ustage = u_space(uso->base.semantic.stage);
 
 	struct xrt_pose local_offset, local_floor_offset;
 	get_offset_or_ident_read_locked(ulocal, &local_offset);
@@ -1138,9 +1137,10 @@ b_space_overseer_recenter_local_pair(struct xrt_space_overseer *xso,
 	local_offset.orientation = rel.pose.orientation;
 	local_floor_offset.orientation = rel.pose.orientation;
 
-	// Keep y offset the same.
-	local_offset.position.x = rel.pose.position.x;
-	local_offset.position.z = rel.pose.position.z;
+	// The local space recenters fully onto the eyes (Helmet::resetPosition):
+	// leaving y at the pre-reset value put the screen above the eyes once the
+	// SLAM height had moved. The floor spaces keep their height.
+	local_offset.position = rel.pose.position;
 	local_floor_offset.position.x = rel.pose.position.x;
 	local_floor_offset.position.z = rel.pose.position.z;
 

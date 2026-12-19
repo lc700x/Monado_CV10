@@ -10,6 +10,7 @@ endif()
 
 add_library(cv10-kit-slam SHARED cv10_kit_slam.cpp cv10_kit_v4l2.cpp)
 target_compile_features(cv10-kit-slam PRIVATE cxx_std_17)
+target_compile_options(cv10-kit-slam PRIVATE -O2)
 target_link_libraries(cv10-kit-slam PRIVATE dl log)
 target_link_options(cv10-kit-slam PRIVATE -Wl,-z,max-page-size=16384)
 
@@ -24,6 +25,9 @@ if(ANDROID AND CV10_SNPE_SDK_ROOT)
 	add_library(cv10-hiai-compat SHARED cv10_hiai_compat.cpp)
 	set_target_properties(cv10-hiai-compat PROPERTIES OUTPUT_NAME hiai)
 	target_compile_features(cv10-hiai-compat PRIVATE cxx_std_17)
+	# The two image resize loops and SNPE tensor iterators are part of the
+	# camera cadence; keep them optimized in debug diagnostic APKs as well.
+	target_compile_options(cv10-hiai-compat PRIVATE -O3)
 	target_include_directories(cv10-hiai-compat PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}/hiai_compat/include
 		${SNPE_INCLUDE_DIR})

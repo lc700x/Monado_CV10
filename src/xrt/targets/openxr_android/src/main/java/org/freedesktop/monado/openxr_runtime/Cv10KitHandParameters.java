@@ -8,6 +8,7 @@ import java.nio.ByteOrder;
 /** Applies the locator and controller calibrations to the OEM hand model. */
 final class Cv10KitHandParameters {
     static final int SIZE = 0x1c38;
+    static final int THREE_DOF_SIZE = 0x358;
     private static final int HAND_STRIDE = 0xc18;
     private static final int CAMERA_BLOCK = 0x1868;
     private static final int HEAD_IMU = 0x1bb0;
@@ -28,6 +29,21 @@ final class Cv10KitHandParameters {
         params.putFloat(0x1b18, (int) head.gyroHz);
         params.putDouble(0x1b20, firstCamera.cameraToImuDelaySeconds);
         params.putDouble(0x1b28, firstCamera.exposureShiftSeconds);
+        return params.array();
+    }
+
+    /** Official 3DoF handler config (856 bytes) with the per-hand IMU calibration blocks. */
+    static byte[] encodeThreeDof(Cv10KitCalibration.HandCalibration left, Cv10KitCalibration.HandCalibration right)
+            throws IOException {
+        ByteBuffer params = ByteBuffer.allocate(THREE_DOF_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+        if (left != null) {
+            putSensor(params, 0x0f4, left.imu.accelScale, left.imu.accelMisalignment, left.imu.accelBias);
+            putSensor(params, 0x124, left.imu.gyroScale, left.imu.gyroMisalignment, left.imu.gyroBias);
+        }
+        if (right != null) {
+            putSensor(params, 0x29c, right.imu.accelScale, right.imu.accelMisalignment, right.imu.accelBias);
+            putSensor(params, 0x2cc, right.imu.gyroScale, right.imu.gyroMisalignment, right.imu.gyroBias);
+        }
         return params.array();
     }
 
@@ -60,10 +76,13 @@ final class Cv10KitHandParameters {
 
     private static boolean hasLedPositions(double[][] positions) {
         // Some controllers store an all-zero LED block and rely on the factory template.
+        int plausible = 0;
         for (double[] position : positions) {
-            if (position[0] != 0 || position[1] != 0 || position[2] != 0) return true;
+            double maxAbs = Math.max(Math.abs(position[0]),
+                    Math.max(Math.abs(position[1]), Math.abs(position[2])));
+            if (maxAbs >= 0.005 && maxAbs <= 0.5) plausible++;
         }
-        return false;
+        return plausible >= 8;
     }
 
     private static void putSensor(ByteBuffer params, int offset, double[] scale, double[] misalignment, double[] bias)

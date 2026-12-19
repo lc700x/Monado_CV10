@@ -114,6 +114,9 @@ final class Cv10PhonePadOverlay {
                         }
                         @Override public boolean canSwitchPhone() { return true; }
                         @Override public boolean canSixDofToggle() { return true; }
+                        @Override public boolean kitControllersExcluded() {
+                            return Cv10ControllerRoles.kitControllersExcluded(context);
+                        }
                         @Override public boolean sixDofWithoutControllers() {
                             return Cv10ControllerRoles.sixDofWithoutControllers(context);
                         }

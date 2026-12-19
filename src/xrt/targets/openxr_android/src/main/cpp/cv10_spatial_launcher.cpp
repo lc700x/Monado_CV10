@@ -125,18 +125,24 @@ in vec2 uv;
 in vec3 meshColor;
 uniform sampler2D panel;
 uniform highp int material;
+uniform float pointerSelection;
+uniform float ringOpacity;
 out vec4 color;
 void main() {
     if (material == 0) {
         color = vec4(texture(panel, uv).rgb, 1.0);
     } else if (material == 1) {
-        color = vec4(1.0, 1.0, 1.0, mix(153.0, 26.0, uv.x) / 255.0);
+        vec3 beamColor = mix(vec3(1.0), vec3(0.0, 0.117647, 0.470588), pointerSelection);
+        color = vec4(beamColor, mix(153.0, 26.0, uv.x) / 255.0);
     } else if (material == 2) {
         float radius = length(uv - 0.5);
         float feather = max(0.006, fwidth(radius) * 0.5);
         float outer = 1.0 - smoothstep(0.232 - feather, 0.232 + feather, radius);
-        float inner = smoothstep(0.107 - feather, 0.107 + feather, radius);
-        color = vec4(1.0, 1.0, 1.0, outer * inner);
+        float inner = smoothstep(0.195 - feather, 0.195 + feather, radius);
+        float core = outer * inner;
+        float glow = 0.07 * exp(-pow((radius - 0.24) / 0.024, 2.0));
+        vec3 ringColor = mix(vec3(1.0), vec3(0.0, 0.117647, 0.470588), pointerSelection);
+        color = vec4(ringColor, max(core, glow) * ringOpacity);
     } else {
         color = vec4(meshColor, 1.0);
     }
@@ -149,6 +155,18 @@ enum class SceneMaterial : GLint
 	Beam,
 	Ring,
 	Model,
+};
+
+struct PointerFeedback
+{
+	XrVector3f center{};
+	XrVector3f right{};
+	XrVector3f up{};
+	float hover_size = 0.0f;
+	float opacity = 0.0f;
+	float selection = 0.0f;
+	XrTime last_update = 0;
+	bool has_ring = false;
 };
 
 constexpr char capture_shader[] = R"(#version 300 es
@@ -1207,7 +1225,10 @@ private:
 	update_pointers(XrTime time)
 	{
 		std::array<std::optional<Pointer>, 2> pointers;
-		if (!focused || !controller_attached) return pointers;
+		if (!focused || !controller_attached) {
+			pointer_feedback = {};
+			return pointers;
+		}
 		const XrActiveActionSet active{controller_actions, XR_NULL_PATH};
 		XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
 		sync.countActiveActionSets = 1;
@@ -1241,17 +1262,52 @@ private:
 			}
 			const Aim aim{location.pose.position, rotate(location.pose.orientation, {0, 0, -1})};
 			auto hit = intersect_panel(aim, anchor, panel_width_m, panel_height_m);
-			hit.valid = hit.valid && state.pointer_target(hit.x, hit.y);
+			const bool panel_hit = hit.valid && dot(hit.point - aim.origin, aim.forward) < 7.0f;
+			const bool button_hit = panel_hit && state.pointer_target(hit.x, hit.y);
 			if (armed && !delivered) {
 				if (back_down && back.changedSinceLastSync) {
 					state.controller_back();
 					delivered = true;
-				} else if (select_down && select.changedSinceLastSync && hit.valid) {
+				} else if (select_down && select.changedSinceLastSync && button_hit) {
 					state.pointer_click(hit.x, hit.y);
 					delivered = true;
 				}
 			}
-			pointers[hand] = pointer_geometry(aim, hit);
+
+			auto &feedback = pointer_feedback[hand];
+			const float dt = feedback.last_update > 0 && time > feedback.last_update
+			                         ? static_cast<float>(time - feedback.last_update) * 1e-9f
+			                         : 0.0f;
+			feedback.last_update = time;
+			const float selection_target = select_down ? 1.0f : 0.0f;
+			const float selection_tau = (select_down ? 0.08f : 0.10f) / 3.0f;
+			const float selection_weight = 1.0f - std::exp(-dt / selection_tau);
+			feedback.selection += (selection_target - feedback.selection) * selection_weight;
+			const float opacity_target = panel_hit ? 1.0f : 0.0f;
+			const float opacity_tau = (panel_hit ? 0.30f : 0.50f) / 3.0f;
+			const float opacity_weight = 1.0f - std::exp(-dt / opacity_tau);
+			feedback.opacity += (opacity_target - feedback.opacity) * opacity_weight;
+
+			auto pointer = pointer_geometry(aim, hit, feedback.selection);
+			if (pointer.ring_alpha > 0.0f) {
+				feedback.center = pointer.ring_center;
+				feedback.right = pointer.ring_right;
+				feedback.up = pointer.ring_up;
+				feedback.hover_size = pointer.ring_size / (1.0f - 0.17f * feedback.selection);
+				feedback.has_ring = true;
+			}
+			if (feedback.has_ring && feedback.opacity > 0.005f) {
+				pointer.ring_center = feedback.center;
+				pointer.ring_right = feedback.right;
+				pointer.ring_up = feedback.up;
+				pointer.ring_size = feedback.hover_size * (1.0f - 0.17f * feedback.selection);
+				pointer.ring_alpha = feedback.opacity;
+				pointer.ring_selection = feedback.selection;
+			} else {
+				feedback.has_ring = false;
+				pointer.ring_alpha = 0.0f;
+			}
+			pointers[hand] = pointer;
 		}
 		return pointers;
 	}
@@ -1297,6 +1353,8 @@ private:
 			rotation_uniform = glGetUniformLocation(program, "inverseRotation");
 			fov_uniform = glGetUniformLocation(program, "fovTangents");
 			material_uniform = glGetUniformLocation(program, "material");
+			pointer_selection_uniform = glGetUniformLocation(program, "pointerSelection");
+			ring_opacity_uniform = glGetUniformLocation(program, "ringOpacity");
 			model_position_uniform = glGetUniformLocation(program, "modelPosition");
 			model_orientation_uniform = glGetUniformLocation(program, "modelOrientation");
 			glGenRenderbuffers(1, &scene_depth);
@@ -1372,7 +1430,11 @@ private:
 		const float forward_y = 2.0f * (q.w * q.x - q.y * q.z);
 		const float forward_z = 2.0f * (q.x * q.x + q.y * q.y) - 1.0f;
 		const float yaw = std::atan2(-forward_x, -forward_z);
-		const float pitch = std::asin(std::clamp(forward_y, -0.996f, 0.996f));
+		// Keep the 3D Home launcher panel upright (level with gravity, yaw-only)
+		// at eye height facing the head so looking down while putting on the
+		// glasses or tapping the phone does not leave the panel tilted downward.
+		// Pocket XR world-anchored capture keeps its full pitch-following behavior.
+		const float pitch = capture ? std::asin(std::clamp(forward_y, -0.996f, 0.996f)) : 0.0f;
 		const float sin_yaw = std::sin(yaw / 2.0f);
 		const float cos_yaw = std::cos(yaw / 2.0f);
 		const float sin_pitch = std::sin(pitch / 2.0f);
@@ -1507,22 +1569,28 @@ private:
 	{
 		const auto line = pointer.beam_end - pointer.beam_start;
 		const auto midpoint = (pointer.beam_end + pointer.beam_start) * 0.5f;
-		const auto half_width = unit(cross(line, eye - midpoint)) * 0.0025f;
+		// The original 0.5 mm beam was barely visible through the CV10 optics.
+		// Keep its calibrated direction while widening the visible ray to 2 mm.
+		const auto half_width = unit(cross(line, eye - midpoint)) * 0.001f;
+		glUniform1f(pointer_selection_uniform, pointer.ring_selection);
 		glEnable(GL_BLEND);
 		glDepthMask(GL_FALSE);
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-		draw_vertices(SceneMaterial::Beam, pointer.beam_start - half_width, pointer.beam_start + half_width,
-		              pointer.beam_end, pointer.beam_end);
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-		glEnable(GL_CULL_FACE);
-		// Hit rings sit on the same plane as the menu. Resolve coplanar depth rounding.
 		if (pointer.near_hit) {
-			glEnable(GL_POLYGON_OFFSET_FILL);
-			glPolygonOffset(-1.0f, -1.0f);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+			draw_vertices(SceneMaterial::Beam, pointer.beam_start - half_width, pointer.beam_start + half_width,
+			              pointer.beam_end, pointer.beam_end);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		}
-		const float half_size = pointer.ring_size * 0.5f;
-		draw_quad(SceneMaterial::Ring, pointer.ring_center, {half_size, 0, 0}, {0, half_size, 0});
-		glDisable(GL_POLYGON_OFFSET_FILL);
+		glEnable(GL_CULL_FACE);
+		if (pointer.ring_alpha > 0.005f && pointer.ring_size > 0.0f) {
+			const float half_size = pointer.ring_size * 0.5f;
+			glUniform1f(ring_opacity_uniform, pointer.ring_alpha);
+			// The cursor ring is depth-independent and follows the panel hit point.
+			glDisable(GL_DEPTH_TEST);
+			draw_quad(SceneMaterial::Ring, pointer.ring_center, pointer.ring_right * half_size,
+			          pointer.ring_up * half_size);
+			glEnable(GL_DEPTH_TEST);
+		}
 		glDisable(GL_CULL_FACE);
 		glDepthMask(GL_TRUE);
 		glDisable(GL_BLEND);
@@ -1817,6 +1885,7 @@ private:
 	std::array<XrPath, 2> controller_hands{};
 	std::array<XrSpace, 2> controller_spaces{};
 	std::array<bool, 2> controller_buttons_armed{};
+	std::array<PointerFeedback, 2> pointer_feedback{};
 	ControllerModels controller_models;
 	XrSwapchain swapchain = XR_NULL_HANDLE;
 	XrViewConfigurationType view_configuration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -1843,6 +1912,8 @@ private:
 	GLint rotation_uniform = -1;
 	GLint fov_uniform = -1;
 	GLint material_uniform = -1;
+	GLint pointer_selection_uniform = -1;
+	GLint ring_opacity_uniform = -1;
 	GLint model_position_uniform = -1;
 	GLint model_orientation_uniform = -1;
 	GLint transform_uniform = -1;

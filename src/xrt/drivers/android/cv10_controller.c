@@ -9,7 +9,9 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/system_properties.h>
 
 #include "xrt/xrt_system.h"
 #include "android/android_globals.h"
@@ -209,6 +211,8 @@ struct cv10_controller
 	int mode;
 	struct xrt_quat previous_orientation;
 	struct xrt_quat previous_body;
+	struct xrt_vec3 kit_angvel_smooth;
+	int64_t kit_last_orient_ns;
 	int64_t perf_first_ns, perf_last_ns, perf_worst_gap_ns;
 	int64_t perf_excess_prediction_ns;
 	unsigned perf_samples, perf_queries, perf_clamped, perf_resampled;
@@ -225,6 +229,11 @@ struct cv10_controller
 	float aim_pitch_degrees;
 	bool kit;
 	bool right;
+	float kit_model_fix[3];
+	float kit_aim_pitch;
+	float kit_grip_pitch;
+	float kit_lift;
+	int64_t last_kit_pose_log_ns;
 };
 
 static bool
@@ -251,6 +260,8 @@ clear_pose_history_locked(struct cv10_controller *d)
 	m_relation_history_clear(d->history);
 	if (d->phone_grip_history) m_relation_history_clear(d->phone_grip_history);
 	d->pose_ns = 0;
+	d->kit_last_orient_ns = 0;
+	d->kit_angvel_smooth = (struct xrt_vec3){0, 0, 0};
 	d->ring_local_ns = d->ring_ns = 0;
 	d->grip_display_ns = d->ring_return_ns = 0;
 	d->arm = (struct cv10_arm_model){0};
@@ -483,19 +494,26 @@ update_report_with_poses(struct cv10_controller *d,
 {
 	os_thread_helper_lock(&d->worker);
 	if (!report_is_fresh(timestamp) || (d->buttons_only && values[22] == 0)) {
-		if (d->report_ns > 0) {
+		if (d->report_ns > 0 && !d->kit) {
 			clear_pose_history_locked(d);
 			memset(d->samples, 0, sizeof(d->samples));
 			d->perf_first_ns = d->perf_last_ns = d->perf_worst_gap_ns = 0;
 			d->perf_samples = d->perf_queries = d->perf_clamped = d->perf_resampled = 0;
 			d->perf_excess_prediction_ns = 0;
 		}
-		d->report_ns = 0;
-		d->orientation_valid = false;
-		d->secondary_requested = false;
-		d->select = false;
-		d->menu = false;
-		d->menu = false;
+		if (d->kit) {
+			// A short HID/USB stall must not teleport the hand to the home pose.
+			// Keep the last relation history; controller_pose holds it briefly.
+			d->select = false;
+			d->menu = false;
+			d->secondary_requested = false;
+		} else {
+			d->report_ns = 0;
+			d->orientation_valid = false;
+			d->secondary_requested = false;
+			d->select = false;
+			d->menu = false;
+		}
 	} else {
 		const bool phone = d->phone;
 		// Touch and button events can arrive between two orientation callbacks.
@@ -515,19 +533,30 @@ update_report_with_poses(struct cv10_controller *d,
 		const float yaw = (!d->kit && !phone) ? values[8] : 0.0f;
 		const bool fixed_position = !d->kit && !phone && values[9] != 0;
 		const uint16_t link_epoch = (!d->kit && !phone) ? (uint16_t)values[13] : 0;
-		// Kit field 4: 0 unavailable, 1 optical pose, 2 IMU pointer with optional optical ring.
+		// Kit field 4: 0 unavailable, 1 tracked 6DoF, 2 IMU pointer, 3 held 6DoF position (untracked).
 		const bool pointer = d->kit && values[4] == 2;
 		// In pointer reports slot 8 carries the signed world-up correction, in metres.
 		d->kit_height_m = pointer && isfinite(values[8]) && fabsf(values[8]) <= 0.20f ? values[8] : 0.0f;
 		const uint16_t home_epoch = pointer ? (uint16_t)values[7] : !d->kit ? (uint16_t)values[14] : 0;
 		const bool moved_origin = fixed_position &&
 		    (d->fixed_origin.x != values[10] || d->fixed_origin.y != values[11] || d->fixed_origin.z != values[12]);
-		const bool reset_pose = d->kit_pointer != pointer || d->cf20_yaw != yaw || d->fixed_position != fixed_position || moved_origin ||
-		                        d->link_epoch != link_epoch || d->home_epoch != home_epoch;
+		const bool reset_pose = !d->kit &&
+		    (d->cf20_yaw != yaw || d->fixed_position != fixed_position || moved_origin ||
+		     d->link_epoch != link_epoch || d->home_epoch != home_epoch);
+		// Kit pointer/optical mode flips must not clear the pose history: both
+		// modes share one continuous IMU orientation, and clearing it produced
+		// visible jumps whenever the optical state alternated.
+		d->kit_pointer = pointer;
+		if (d->kit && pointer && d->home_epoch != home_epoch) {
+			// HOME long-press recenters the IMU pointer: HandPointer resets its
+			// relative orientation and bumps its epoch. Recapture the world heading
+			// from the current head gaze so the ray and model face forward now.
+			if (d->pose_ns != 0) d->capture_heading = true;
+			d->home_epoch = home_epoch;
+		}
 		if (reset_pose) {
 			clear_pose_history_locked(d);
 			d->report_ns = 0;
-			d->kit_pointer = pointer;
 			d->fixed_position = fixed_position;
 			d->cf20_yaw = yaw;
 			d->link_epoch = link_epoch;
@@ -571,8 +600,22 @@ update_report_with_poses(struct cv10_controller *d,
 				if (d->pose_ns == 0) d->capture_heading = true;
 				relation.relation_flags &= ~XRT_SPACE_RELATION_POSITION_VALID_BIT;
 			} else if (d->kit) {
+				// The Android SDK server already returns controller position in
+				// the shared HMD/world tracking space; keep it unchanged.
 				relation.pose.position = (struct xrt_vec3){values[7], values[8], values[9]};
-				relation.relation_flags |= XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+				if (values[4] == 1.0f) {
+					relation.relation_flags |= XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+				}
+				if (isfinite(values[17]) && isfinite(values[18]) && isfinite(values[19])) {
+					float vx = values[17], vy = values[18], vz = values[19];
+					float speed = sqrtf(vx * vx + vy * vy + vz * vz);
+					if (speed > 2.0f) {
+						float s = 2.0f / speed;
+						vx *= s; vy *= s; vz *= s;
+					}
+					relation.linear_velocity = (struct xrt_vec3){vx, vy, vz};
+					relation.relation_flags |= XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
+				}
 			} else if (phone) {
 				struct xrt_space_relation body = relation;
 				body.pose.orientation = (struct xrt_quat){values[8], values[9], values[10], values[11]};
@@ -585,6 +628,35 @@ update_report_with_poses(struct cv10_controller *d,
 			record_pose_timing(d, pose_ns);
 			if (phone && d->pose_ns > 0) {
 				derive_velocity(&d->previous_orientation, pose_ns - d->pose_ns, &relation);
+			} else if (d->kit) {
+				// Derive smoothed angular velocity only when the orientation actually
+				// changes (avoiding zero-velocity notches between 4 ms polls and
+				// 100 Hz libctrl3dof updates), enabling smooth display-time prediction.
+				float dot = fabsf(math_quat_dot(&d->previous_orientation, &relation.pose.orientation));
+				if (d->kit_last_orient_ns > 0 && dot < 0.9999995f) {
+					int64_t dt_ns = pose_ns - d->kit_last_orient_ns;
+					if (dt_ns >= U_TIME_1MS_IN_NS && dt_ns <= 100 * U_TIME_1MS_IN_NS) {
+						struct xrt_space_relation tmp = relation;
+						derive_velocity(&d->previous_orientation, dt_ns, &tmp);
+						if (tmp.relation_flags & XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT) {
+							const float a = 0.5f;
+							d->kit_angvel_smooth.x += a * (tmp.angular_velocity.x - d->kit_angvel_smooth.x);
+							d->kit_angvel_smooth.y += a * (tmp.angular_velocity.y - d->kit_angvel_smooth.y);
+							d->kit_angvel_smooth.z += a * (tmp.angular_velocity.z - d->kit_angvel_smooth.z);
+						}
+					} else {
+						d->kit_angvel_smooth = (struct xrt_vec3){0, 0, 0};
+					}
+					d->kit_last_orient_ns = pose_ns;
+				} else if (d->kit_last_orient_ns == 0) {
+					d->kit_last_orient_ns = pose_ns;
+				} else if (pose_ns - d->kit_last_orient_ns > 25 * U_TIME_1MS_IN_NS) {
+					d->kit_angvel_smooth.x *= 0.5f;
+					d->kit_angvel_smooth.y *= 0.5f;
+					d->kit_angvel_smooth.z *= 0.5f;
+				}
+				relation.angular_velocity = d->kit_angvel_smooth;
+				relation.relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
 			}
 			d->previous_orientation = relation.pose.orientation;
 			m_relation_history_push(d->history, &relation, pose_ns);
@@ -624,6 +696,17 @@ update_report_with_poses(struct cv10_controller *d,
 				d->base.inputs[i].value = d->samples[i].value;
 			}
 		}
+	}
+	if (d->kit) {
+		// Keep the kit pose actions active even before its first HID packet. The
+		// pose callback supplies a stable fallback until controller IMU reports arrive.
+		int64_t pose_timestamp = d->pose_ns > 0 ? d->pose_ns : os_monotonic_get_ns();
+		d->base.inputs[CV10_GRIP].active = true;
+		d->base.inputs[CV10_GRIP].timestamp = pose_timestamp;
+		d->base.inputs[CV10_AIM].active = true;
+		d->base.inputs[CV10_AIM].timestamp = pose_timestamp;
+		d->base.inputs[CV10_MODEL].active = true;
+		d->base.inputs[CV10_MODEL].timestamp = pose_timestamp;
 	}
 	os_thread_helper_unlock(&d->worker);
 }
@@ -842,6 +925,16 @@ done:
 	return NULL;
 }
 
+// Runtime calibration for the kit render model, read once per device creation:
+// adb shell setprop debug.cv10.kitfix.z 15 then restart the runtime.
+static float
+kit_model_fix_degrees(const char *name, float fallback)
+{
+	char value[PROP_VALUE_MAX] = {0};
+	__system_property_get(name, value);
+	return value[0] != '\0' ? strtof(value, NULL) : fallback;
+}
+
 static xrt_result_t
 controller_update_inputs(struct xrt_device *xdev)
 {
@@ -905,7 +998,8 @@ place_kit_pointer(struct cv10_controller *d, int64_t at_ns, struct xrt_space_rel
 	}
 	struct xrt_quat relative = out->pose.orientation;
 	math_quat_rotate(&d->pointer_heading, &relative, &out->pose.orientation);
-	const struct xrt_vec3 shoulder = {d->right ? 0.19f : -0.19f, -0.18f, -0.21f};
+	// Match the CF20 arm model's neutral wrist height: 0.75 m below the eye line.
+	const struct xrt_vec3 shoulder = {d->right ? 0.19f : -0.19f, -0.75f, -0.21f};
 	const struct xrt_vec3 reach = {0, 0, -0.24f};
 	struct xrt_vec3 wrist, arm;
 	math_quat_rotate_vec3(&d->pointer_heading, &shoulder, &wrist);
@@ -1012,7 +1106,10 @@ get_hand_pose_locked(struct cv10_controller *d, int64_t at_ns, struct cv10_hand_
 	// so a fresh locate call advances between source reports without extrapolating a stale hand.
 	const bool cf20 = !d->phone && !d->kit;
 	const bool predict = !cf20 || (d->cf20_pose.options & CV10_CF20_PREDICT) != 0;
-	int64_t latest = d->pose_ns + (predict && !d->kit ? CV10_CONTROLLER_PREDICTION_NS : 0);
+	// Enable bounded 16 ms display-time prediction for the 6DoF kit as well so
+	// controllers advance to predictedDisplayTime alongside the HMD instead of lagging.
+	const int64_t pred_cap_ns = d->kit ? (16 * U_TIME_1MS_IN_NS) : CV10_CONTROLLER_PREDICTION_NS;
+	int64_t latest = d->pose_ns + (predict ? pred_cap_ns : 0);
 	if (cf20 && predict) {
 		// The reconstructed orientation can precede BLE delivery. Keep the original limit
 		// relative to delivery, and bound extra extrapolation to about one CV10 frame.
@@ -1110,13 +1207,32 @@ controller_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at_ns
 	if (report_is_fresh(d->report_ns) && d->orientation_valid && report_is_fresh(d->pose_ns)) {
 		struct cv10_hand_pose pose = {.grip = *out, .aim_orientation = {0, 0, 0, 1}};
 		get_hand_pose_locked(d, at_ns, &pose);
+		if (d->kit) {
+			if (model) {
+				// 3D Home render model only, tunable per axis with
+				// debug.cv10.kitfix.x/y/z.
+				static const struct xrt_vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+				for (int axis = 0; axis < 3; axis++) {
+					if (d->kit_model_fix[axis] == 0.0f) continue;
+					struct xrt_quat extra;
+					math_quat_from_angle_vector(d->kit_model_fix[axis] * (float)M_PI / 180.0f,
+					                            &axes[axis], &extra);
+					math_quat_rotate(&pose.grip.pose.orientation, &extra, &pose.grip.pose.orientation);
+				}
+			}
+			// The ray keeps the official fused orientation (same base as the model)
+			// and only the official per-hand aim component offsets below.
+		}
 		*out = pose.grip;
 		if (!model && !alvr_grip && d->kit && !d->kit_pointer && name == XRT_INPUT_SIMPLE_GRIP_POSE) {
-			// Model space stays at the tracked LED-ring origin; only the grip moves back
-			// into the hand.
+			// Align OpenXR grip pose with the 3D Home controller direction and the
+			// -39.4 deg aim axis: standard OpenXR apps (e.g. Wolvic Oculus Touch
+			// model) author their controller handle in grip space pointing forward
+			// along -Z, whereas the kit LED-ring device frame has the handle
+			// pitched up relative to the aim axis.
 			const struct xrt_pose device = out->pose;
-			kit_apply_component(&device, d->right, 0.007f, -0.00182941f, 0.1019482f, 0.3595380f,
-			                    &out->pose); // openxr_grip: 20.6 deg
+			kit_apply_component(&device, d->right, 0.007f, -0.015f, 0.045f, d->kit_grip_pitch,
+			                    &out->pose);
 		}
 		if (alvr_grip) {
 			// Invert the Quest 2 render model's SteamVR tip pitch, measured as -37.4 degrees.
@@ -1131,16 +1247,28 @@ controller_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at_ns
 			if (pose.aim_velocity_valid) out->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
 		}
 		if (name == XRT_INPUT_SIMPLE_AIM_POSE) {
-			if (d->kit && !d->kit_pointer) {
-				// Aim from the hand, not from the LED-ring tip: the launcher draws the
-				// pointing ray from this pose, and a tip origin plus the PC render model's
-				// -39.4 deg openxr_aim pitch made the ray leave ~10 cm in front of and below
-				// the controller, so the user had to bend the arm to aim. Keep the tracked
-				// handle orientation (no extra pitch) and use the same grip offset that puts
-				// the pose in the hand.
-				struct xrt_pose device = pose.grip.pose;
-				kit_apply_component(&device, d->right, 0.007f, -0.00182941f, 0.1019482f,
-				                    0.0f, &out->pose);
+			if (d->kit) {
+				const struct xrt_pose device = pose.grip.pose;
+				if (d->kit_pointer) {
+						// Simulated arm: keep the wrist as the ray origin and use the
+						// tracked controller orientation without an extra ray pitch.
+					struct xrt_pose aim = device;
+					kit_apply_component(&device, d->right, 0.0f, 0.0f, 0.0f,
+						                    0.0f, &aim);
+					out->pose.orientation = aim.orientation;
+					out->pose.position = device.position;
+					cv10_controller_aim_apply(out, &device.orientation, false, false, 0.0f);
+				} else {
+						// Use the official per-hand component origin, but keep the ray
+						// aligned with the controller's button-face normal.
+					if (d->right) {
+						kit_apply_component(&device, true, 0.007f, -0.03894766f, 0.00949694f,
+						                    d->kit_aim_pitch, &out->pose);
+					} else {
+						kit_apply_component(&device, false, 0.0f, -0.039f, -0.007f,
+						                    d->kit_aim_pitch, &out->pose);
+					}
+				}
 			} else {
 				out->pose.orientation = pose.aim_orientation;
 				cv10_controller_aim_apply(out, &pose.grip.pose.orientation, d->phone,
@@ -1154,15 +1282,33 @@ controller_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at_ns
 		// the absent controller spin by itself. Use the same symmetric home the Java tracker
 		// publishes.
 		const struct xrt_quat identity = {0, 0, 0, 1};
-		// Match the Java tracker's head-anchored standard pose (0.20 m out, 0.22 m below,
-		// 0.45 m in front) so the controller does not jump when hand data arrives.
-		const struct xrt_vec3 home = {d->right ? 0.20f : -0.20f, -0.22f, -0.45f};
+		// Match the CF20 neutral wrist height and the Java tracker's default pose
+		// (0.20 m out, 0.75 m below, 0.45 m in front) so the controller does not jump
+		// when hand data arrives.
+		const struct xrt_vec3 home = {d->right ? 0.20f : -0.20f, -0.75f, -0.45f};
 		out->pose.orientation = identity;
 		out->pose.position = home;
 		out->relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 		                      XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
 		                      XRT_SPACE_RELATION_POSITION_VALID_BIT |
 		                      XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+	}
+	if (d->kit) {
+		char live_lift[PROP_VALUE_MAX] = {0};
+		float lift = d->kit_lift;
+		if (__system_property_get("debug.cv10.kitlift", live_lift) > 0 && live_lift[0] != '\0') {
+			lift = strtof(live_lift, NULL);
+		}
+		out->pose.position.y += lift;
+		int64_t now = os_monotonic_get_ns();
+		if (now - d->last_kit_pose_log_ns >= U_TIME_1S_IN_NS) {
+			d->last_kit_pose_log_ns = now;
+			U_LOG_I("CV10 kit %s %s pointer=%d valid=%d flags=0x%x p=(%.3f,%.3f,%.3f) q=(%.3f,%.3f,%.3f,%.3f)",
+			        d->right ? "right" : "left", model ? "model" : name == XRT_INPUT_SIMPLE_AIM_POSE ? "aim" : "grip",
+			        d->kit_pointer ? 1 : 0, d->orientation_valid ? 1 : 0, out->relation_flags,
+			        out->pose.position.x, out->pose.position.y, out->pose.position.z,
+			        out->pose.orientation.x, out->pose.orientation.y, out->pose.orientation.z, out->pose.orientation.w);
+		}
 	}
 	os_thread_helper_unlock(&d->worker);
 	return XRT_SUCCESS;
@@ -1205,7 +1351,7 @@ controller_create(bool kit, struct xrt_device *head, bool right, bool phone, boo
 	d->phone = phone;
 	d->buttons_only = buttons_only;
 	d->kit = kit;
-	d->timing = !d->kit && !buttons_only && debug_get_log_option_cv10_hand_timing() <= U_LOGGING_DEBUG;
+	d->timing = !buttons_only && debug_get_log_option_cv10_hand_timing() <= U_LOGGING_DEBUG;
 	d->right = right;
 	struct xrt_device *xdev = &d->base;
 	xdev->name = cf20 ? XRT_DEVICE_HUAWEI_CONTROLLER : phone ? XRT_DEVICE_CV10_PHONE : XRT_DEVICE_SIMPLE_CONTROLLER;
@@ -1216,6 +1362,34 @@ controller_create(bool kit, struct xrt_device *head, bool right, bool phone, boo
 		xdev->supported.position_tracking = true;
 		snprintf(xdev->str, sizeof(xdev->str), "Huawei CV10 6DoF %s controller", right ? "right" : "left");
 		snprintf(xdev->serial, sizeof(xdev->serial), "Huawei-CV10-Kit-%s", right ? "right" : "left");
+		// The OEM render model's tracking ring is tilted about X relative to the
+		// render-model frame; measured from the ring vertices (normal +y:
+		// right atan2(0.1294,0.9916)=7.43 deg, left 6.95 deg). A positive X
+		// rotation levels it. Level the model only; ray/grip are separate.
+		float ring_fix = right ? 7.43f : 6.95f;
+		d->kit_model_fix[0] = kit_model_fix_degrees("debug.cv10.kitfix.x", ring_fix);
+		d->kit_model_fix[1] = kit_model_fix_degrees("debug.cv10.kitfix.y", 0.0f);
+		d->kit_model_fix[2] = kit_model_fix_degrees("debug.cv10.kitfix.z", 0.0f);
+		// The ray leaves along the fused controller orientation; the official
+		// per-hand aim offsets are applied below. Pitch stays calibratable:
+		// the PC driver render-model JSON gives the aim as pitched -39.4 deg
+		// from the render-model origin (grip is +20.6 deg).
+		char aim[PROP_VALUE_MAX] = {0};
+		__system_property_get("debug.cv10.aimpitch", aim);
+		d->kit_aim_pitch = aim[0] != '\0' ? strtof(aim, NULL) * (float)M_PI / 180.0f
+		                                  : -39.4f * (float)M_PI / 180.0f;
+		char grip_pitch[PROP_VALUE_MAX] = {0};
+		__system_property_get("debug.cv10.grippitch", grip_pitch);
+		d->kit_grip_pitch = grip_pitch[0] != '\0' ? strtof(grip_pitch, NULL) * (float)M_PI / 180.0f
+		                                          : d->kit_aim_pitch;
+		// Residual height calibration of the whole kit controller, in metres
+		// (world up). Applied to model, grip and aim together.
+		char lift[PROP_VALUE_MAX] = {0};
+		__system_property_get("debug.cv10.kitlift", lift);
+		d->kit_lift = lift[0] != '\0' ? strtof(lift, NULL) : 0.0f;
+		U_LOG_I("CV10 kit model calibration x=%.1f y=%.1f z=%.1f degrees aimPitch=%.1f gripPitch=%.1f lift=%.3f m",
+		        d->kit_model_fix[0], d->kit_model_fix[1], d->kit_model_fix[2],
+		        d->kit_aim_pitch * 180.0f / (float)M_PI, d->kit_grip_pitch * 180.0f / (float)M_PI, d->kit_lift);
 	} else {
 		snprintf(xdev->str, sizeof(xdev->str), "%s", cf20 ? "HUAWEI CF20" : buttons_only ? "CV10 Phone Other-Hand Buttons" : "CV10 Phone Controller");
 		snprintf(xdev->serial, sizeof(xdev->serial), "%s", cf20 ? "Huawei-CV10-CF20" : buttons_only ? "Huawei-CV10-Phone-Buttons" : "Huawei-CV10-Phone");
@@ -1401,8 +1575,11 @@ controller_roles(struct xrt_system_devices *xsysd, struct xrt_system_roles *out)
 
 	bool cf_ready = cf && report_is_fresh(cf->report_ns);
 	bool phone_ready = phone && report_is_fresh(phone->report_ns);
-	bool kit_left_ready = kit_left && report_is_fresh(kit_left->report_ns);
-	bool kit_right_ready = kit_right && report_is_fresh(kit_right->report_ns);
+	// The locator can be connected while its hand controllers are asleep or
+	// between HID reports. Keep the paired kit slots assigned so the controller
+	// devices can publish their stable fallback poses until input resumes.
+	bool kit_left_ready = kit_left != NULL && kit_connected;
+	bool kit_right_ready = kit_right != NULL && kit_connected;
 	bool swap = cf && cf->mode == 2;
 
 	/* Legacy dynamic assignment (CF20 + phone only), preserved verbatim for
@@ -1452,6 +1629,8 @@ controller_roles(struct xrt_system_devices *xsysd, struct xrt_system_roles *out)
 		left = anchor->secondary_index;
 	}
 	if (left != anchor->roles.left || right != anchor->roles.right) {
+		U_LOG_I("CV10 controller roles left=%d right=%d kitConnected=%d kitReports=%d/%d",
+		        left, right, kit_connected ? 1 : 0, kit_left_ready ? 1 : 0, kit_right_ready ? 1 : 0);
 		anchor->roles.generation_id++;
 		anchor->roles.left = left;
 		anchor->roles.right = right;

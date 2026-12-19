@@ -3,6 +3,7 @@
 
 #include <openxr/openxr.h>
 
+#include <algorithm>
 #include <cmath>
 
 namespace cv10_launcher {
@@ -102,21 +103,39 @@ struct Pointer
 	XrVector3f beam_start{};
 	XrVector3f beam_end{};
 	XrVector3f ring_center{};
+	XrVector3f ring_right{};
+	XrVector3f ring_up{};
 	float ring_size = 0;
+	float ring_alpha = 0;
+	float ring_selection = 0;
 	bool near_hit = false;
 };
 
 inline Pointer
-pointer_geometry(const Aim &aim, const PanelHit &hit)
+pointer_geometry(const Aim &aim, const PanelHit &hit, float selection)
 {
-	const auto start = aim.origin + aim.forward * 0.035f;
 	constexpr float far_distance = 7.0f;
+	constexpr float beam_offset = 0.10f;
+	constexpr float visible_beam_length = 0.35f;
+	// The ring is a billboard around the ray. With fixed world X/Y axes it was
+	// coplanar with a tilted panel only on one half, so half the ring was
+	// depth-rejected and it looked like a half circle.
+	auto right = unit(cross(aim.forward, XrVector3f{0, 1, 0}));
+	if (dot(right, right) < 0.0001f) right = XrVector3f{1, 0, 0};
+	const auto up = unit(cross(right, aim.forward));
 	const float distance = dot(hit.point - aim.origin, aim.forward);
 	if (hit.valid && distance < far_distance) {
-		return {distance > 0.035f ? start : aim.origin, hit.point, hit.point, 0.24f, true};
+		const float start_distance = std::min(beam_offset, distance);
+		const auto start = aim.origin + aim.forward * start_distance;
+		const auto beam_end = aim.origin + aim.forward * std::min(distance, visible_beam_length);
+		const float selection_scale = 1.0f - 0.17f * selection;
+		const float ring_size = std::clamp(distance * 0.027f, 0.009f, 0.12f) * selection_scale;
+		return {start, beam_end, hit.point, right, up,
+		        ring_size, 1.0f, selection, true};
 	}
-	const auto far_point = aim.origin + aim.forward * far_distance;
-	return {start, far_point, far_point, 0.06f, false};
+	const auto start = aim.origin + aim.forward * beam_offset;
+	const auto far_point = start + aim.forward * visible_beam_length;
+	return {start, far_point, far_point, right, up, 0.0f, 0.0f, selection, false};
 }
 
 } // namespace cv10_launcher

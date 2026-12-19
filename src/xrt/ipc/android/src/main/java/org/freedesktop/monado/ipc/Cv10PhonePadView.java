@@ -40,6 +40,9 @@ final class Cv10PhonePadView extends FrameLayout {
         default int currentPhoneHand() { return org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT; }
         /** 6DoF head tracking without assigned controllers (long-press toggle). */
         default boolean canSixDofToggle() { return false; }
+        /** Both hands pinned to explicit non-kit devices (the only case the
+         *  6DoF toggle can actually affect head tracking). */
+        default boolean kitControllersExcluded() { return false; }
         default boolean sixDofWithoutControllers() { return false; }
         default void setSixDofWithoutControllers(boolean value) {}
         /** Dim the hosting window to black until touched again (overlay only). */
@@ -218,17 +221,6 @@ final class Cv10PhonePadView extends FrameLayout {
                 hand == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT);
     }
 
-    private void sixDofToggleButton() {
-        if (!input.canSixDofToggle()) return;
-        boolean on = input.sixDofWithoutControllers();
-        Button b = menuButton(R.string.pad_sixdof_no_controllers, () -> {
-            input.setSixDofWithoutControllers(!on);
-            wakeToMenu();
-            selectMode(mode);
-        });
-        b.setText((on ? "\u2713 " : "") + label(R.string.pad_sixdof_no_controllers));
-    }
-
     private void screenOffButton() {
         if (!input.canScreenOff()) return;
         menuButton(R.string.pad_screen_off, () -> setScreenOff(true));
@@ -325,7 +317,6 @@ final class Cv10PhonePadView extends FrameLayout {
             selectMode(mode);
         });
         addPhoneHandRow(phoneAvailable, false);
-        sixDofToggleButton();
         screenOffButton();
         exitAppButton();
         updateFace();
@@ -378,7 +369,6 @@ final class Cv10PhonePadView extends FrameLayout {
             selectMode(mode);
         });
         addPhoneHandRow(phoneAvailable, true);
-        sixDofToggleButton();
         screenOffButton();
         exitAppButton();
         updateFace();

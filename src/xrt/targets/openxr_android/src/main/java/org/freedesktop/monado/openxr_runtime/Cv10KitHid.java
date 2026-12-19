@@ -26,6 +26,9 @@ final class Cv10KitHid implements Cv10KitCalibration.Link, AutoCloseable {
     private final UsbEndpoint output;
     private final ByteBuffer incoming;
     private boolean queued;
+    private long asyncRing;
+    private byte[] asyncBuffer;
+    private final int packetSize;
 
     private Cv10KitHid(UsbDeviceConnection port, UsbInterface iface, UsbEndpoint input, UsbEndpoint output)
             throws IOException {
@@ -33,11 +36,71 @@ final class Cv10KitHid implements Cv10KitCalibration.Link, AutoCloseable {
         this.iface = iface;
         this.output = output;
         endpointAddress = input.getAddress();
-        incoming = ByteBuffer.allocateDirect(Math.max(Cv10KitReport.HID_REPORT_SIZE, input.getMaxPacketSize()));
+        packetSize = Math.max(Cv10KitReport.HID_REPORT_SIZE, input.getMaxPacketSize());
+        incoming = ByteBuffer.allocateDirect(packetSize);
         if (!this.input.initialize(port, input)) {
             this.input.close();
             throw new IOException("Android could not open the HID input endpoint");
         }
+    }
+
+    /**
+     * Switches HID IN reads onto a multi-URB native USBDEVFS interrupt ring so the
+     * 1000 Hz locator + controller IMU stream cannot drop packets when this thread
+     * is preempted for a few milliseconds. Must be called after calibration/init writes.
+     */
+    boolean startAsyncRing() throws IOException {
+        if (asyncRing != 0) return true;
+        discardPendingInput();
+        int fd = port.getFileDescriptor();
+        long handle = Cv10KitSlam.usbInterruptRingOpen(fd, endpointAddress, packetSize, 16);
+        if (handle == 0) return false;
+        asyncRing = handle;
+        asyncBuffer = new byte[packetSize];
+        return true;
+    }
+
+    void stopAsyncRing() {
+        long handle = asyncRing;
+        asyncRing = 0;
+        if (handle != 0) Cv10KitSlam.usbBulkRingClose(handle);
+    }
+
+    static void clearHalt(UsbDeviceConnection port, int endpointAddress) {
+        // Standard CLEAR_FEATURE(ENDPOINT_HALT): recovers an endpoint left
+        // halted by a previous process abort or stalled transfer.
+        port.controlTransfer(0x02, 0x01, 0, endpointAddress, null, 0, USB_TIMEOUT_MS);
+    }
+
+    /**
+     * OEM IMUThread::SetCameraMode(int): 0 = ABB (15 fps long-exposure SLAM + 30 fps
+     * short-exposure controller LEDs), 1 = AAB (30 fps SLAM + 15 fps controller LEDs).
+     */
+    void setCameraMode(int mode) throws IOException {
+        byte[] command = new byte[64];
+        command[0] = 0x02;
+        command[1] = (byte) 0x84;
+        command[2] = (byte) 0x80;
+        command[3] = 0x00;
+        command[4] = 0x04;
+        command[5] = 0x29;
+        command[6] = 0x01;
+        command[7] = 0x01;
+        command[8] = (byte) (mode == 1 ? 1 : 0);
+        write(command);
+    }
+
+    /** OEM IMUThread::SetHandleLight(int): 1 = controller IR tracking ring on, 0 = off. */
+    void setHandleLight(int enabled) throws IOException {
+        byte[] command = new byte[64];
+        command[0] = 0x02;
+        command[1] = (byte) 0x81;
+        command[2] = (byte) 0x80;
+        command[3] = 0x00;
+        command[4] = 0x05;
+        command[5] = 0x2b;
+        command[6] = (byte) (enabled == 1 ? 1 : 0);
+        write(command);
     }
 
     static Cv10KitHid open(UsbManager usb, UsbDevice device) throws IOException {
@@ -62,6 +125,8 @@ final class Cv10KitHid implements Cv10KitCalibration.Link, AutoCloseable {
             try {
                 claimed = port.claimInterface(iface, false) || port.claimInterface(iface, true);
                 if (!claimed) throw new IOException("Android could not claim locator HID interface 2.");
+                clearHalt(port, input.getAddress());
+                if (output != null) clearHalt(port, output.getAddress());
                 Cv10KitHid hid = new Cv10KitHid(port, iface, input, output);
                 opened = true;
                 return hid;
@@ -74,6 +139,14 @@ final class Cv10KitHid implements Cv10KitCalibration.Link, AutoCloseable {
 
     @Override
     public byte[] read(int timeoutMs) throws IOException {
+        if (asyncRing != 0) {
+            int n = Cv10KitSlam.usbBulkRingRead(asyncRing, asyncBuffer, timeoutMs);
+            if (n > 0) {
+                return n == asyncBuffer.length ? asyncBuffer : java.util.Arrays.copyOf(asyncBuffer, n);
+            }
+            if (n == -110 || n == -4 || n == -11) return null; // ETIMEDOUT / EINTR / EAGAIN
+            throw new IOException("HID async ring read failed: errno=" + (-n));
+        }
         if (!queued) {
             incoming.clear();
             if (!input.queue(incoming)) throw new IOException("Could not queue locator HID input");
@@ -93,6 +166,7 @@ final class Cv10KitHid implements Cv10KitCalibration.Link, AutoCloseable {
 
     @Override
     public void write(byte[] report) throws IOException {
+        stopAsyncRing();
         discardPendingInput();
         if (output == null) {
             int size = port.controlTransfer(HID_CLASS_INTERFACE_OUT, SET_REPORT, OUTPUT_REPORT_ID_2, iface.getId(),
@@ -138,6 +212,7 @@ final class Cv10KitHid implements Cv10KitCalibration.Link, AutoCloseable {
 
     @Override
     public void close() {
+        stopAsyncRing();
         try {
             discardPendingInput();
         } catch (IOException ignored) {

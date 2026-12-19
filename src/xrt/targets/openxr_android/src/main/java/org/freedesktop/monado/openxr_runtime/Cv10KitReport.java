@@ -88,12 +88,23 @@ final class Cv10KitReport {
     }
 
     static final class StereoFrame {
-        final Frame frame;
+        Frame frame;
         final byte[] camera0 = new byte[CAMERA_WIDTH * CAMERA_HEIGHT];
         final byte[] camera1 = new byte[CAMERA_WIDTH * CAMERA_HEIGHT];
-        final byte[] trailer;
+        final byte[] trailer = new byte[FRAME_WIDTH];
+        private final java.util.concurrent.atomic.AtomicInteger refs = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.ArrayBlockingQueue<StereoFrame> pool;
+
+        StereoFrame(java.util.concurrent.ArrayBlockingQueue<StereoFrame> pool) {
+            this.pool = pool;
+        }
 
         private StereoFrame(Frame frame, ByteBuffer plane, int rowStride) {
+            this.pool = null;
+            fill(frame, plane, rowStride);
+        }
+
+        void fill(Frame frame, ByteBuffer plane, int rowStride) {
             this.frame = frame;
             ByteBuffer pixels = plane.duplicate();
             int start = plane.position();
@@ -103,8 +114,30 @@ final class Cv10KitReport {
                 pixels.get(camera1, row * CAMERA_WIDTH, CAMERA_WIDTH);
             }
             pixels.position(start + CAMERA_HEIGHT * rowStride);
-            trailer = new byte[Math.min(FRAME_WIDTH, pixels.remaining())];
-            pixels.get(trailer);
+            int trailerBytes = Math.min(FRAME_WIDTH, pixels.remaining());
+            pixels.get(trailer, 0, trailerBytes);
+        }
+
+        /** Fast path for contiguous 1280x481 Y8 UVC frames using System.arraycopy (no ByteBuffer overhead). */
+        void fillPacked(Frame frame, byte[] raw) {
+            this.frame = frame;
+            for (int row = 0; row < CAMERA_HEIGHT; row++) {
+                int srcRow = row * FRAME_WIDTH;
+                int dstRow = row * CAMERA_WIDTH;
+                System.arraycopy(raw, srcRow, camera0, dstRow, CAMERA_WIDTH);
+                System.arraycopy(raw, srcRow + CAMERA_WIDTH, camera1, dstRow, CAMERA_WIDTH);
+            }
+            System.arraycopy(raw, CAMERA_HEIGHT * FRAME_WIDTH, trailer, 0, FRAME_WIDTH);
+        }
+
+        void resetRefs(int count) {
+            refs.set(count);
+        }
+
+        void release() {
+            if (pool != null && refs.decrementAndGet() == 0) {
+                pool.offer(this);
+            }
         }
     }
 
@@ -145,7 +178,9 @@ final class Cv10KitReport {
             float ax = aligned[0], ay = aligned[1], az = aligned[2], aw = aligned[3];
             float[] lever = multiply(ax, ay, az, aw, -0.059f, -0.029f, 0.018f, 0);
             float[] rotated = multiply(lever[0], lever[1], lever[2], lever[3], -ax, -ay, -az, aw);
-            // coordToHMD maps (x, y, z) to (x, z, -y), then applies a local +90° rotation about X.
+            // Official coordToHMD: (x, y, z) -> (x, z, -y), then a local +90° about X.
+            // Measured head motion (Cv10HeadRaw) stays aligned with this pose's own
+            // forward axis, so keep position and orientation in the same frame.
             float s = (float) Math.sqrt(0.5);
             float[] orientation = multiply(ax, az, -ay, aw, s, 0, 0, s);
             return new HmdPose(x - rotated[0], z - rotated[2], -y + rotated[1], orientation);
@@ -170,13 +205,64 @@ final class Cv10KitReport {
             qz = q[2] * inverseNorm;
             qw = q[3] * inverseNorm;
         }
+
+        static final class Transform {
+            static final Transform IDENTITY = new Transform(0, 0, 0, 1, 0, 0, 0);
+            final float qx, qy, qz, qw, tx, ty, tz;
+
+            private Transform(float qx, float qy, float qz, float qw, float tx, float ty, float tz) {
+                this.qx = qx; this.qy = qy; this.qz = qz; this.qw = qw;
+                this.tx = tx; this.ty = ty; this.tz = tz;
+            }
+
+            static Transform align(HmdPose source, HmdPose target) {
+                float[] rotation = multiply(target.qx, target.qy, target.qz, target.qw,
+                        -source.qx, -source.qy, -source.qz, source.qw);
+                float[] position = rotate(rotation, source.x, source.y, source.z);
+                return new Transform(rotation[0], rotation[1], rotation[2], rotation[3],
+                        target.x - position[0], target.y - position[1], target.z - position[2]);
+            }
+
+            HmdPose apply(HmdPose source) {
+                float[] position = rotate(qx, qy, qz, qw, source.x, source.y, source.z);
+                float[] orientation = multiply(qx, qy, qz, qw, source.qx, source.qy, source.qz, source.qw);
+                return new HmdPose(position[0] + tx, position[1] + ty, position[2] + tz, orientation);
+            }
+
+            private static float[] rotate(float[] q, float x, float y, float z) {
+                return rotate(q[0], q[1], q[2], q[3], x, y, z);
+            }
+
+            private static float[] rotate(float qx, float qy, float qz, float qw,
+                    float x, float y, float z) {
+                float tx = 2f * (qy * z - qz * y);
+                float ty = 2f * (qz * x - qx * z);
+                float tz = 2f * (qx * y - qy * x);
+                return new float[] {x + qw * tx + qy * tz - qz * ty,
+                        y + qw * ty + qz * tx - qx * tz,
+                        z + qw * tz + qx * ty - qy * tx};
+            }
+
+            private static float[] multiply(float x, float y, float z, float w,
+                    float u, float v, float s, float t) {
+                return new float[] {w * u + x * t + y * s - z * v,
+                        w * v - x * s + y * t + z * u,
+                        w * s + x * v - y * u + z * t,
+                        w * t - x * u - y * v - z * s};
+            }
+        }
+
     }
 
     static HeadPose headPose(byte[] data) {
         return data.length == HeadPose.BYTES ? new HeadPose(ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)) : null;
     }
 
-    // The OEM hand module reports HMD axes. The SDK only applies the user's yaw recenter.
+    // Official controller path: PostureFusion::GetSixDofPosture takes the HandSDK
+    // HandlerPose and applies coordToHMD(axes = {0, 2, -2}) with no lever offset,
+    // then multiplies the mapped orientation by the fixed local axis rotation
+    // (-0.5, -0.5, -0.5, 0.5). The SLAM alignment quaternion (0.211309 ...) and
+    // lever are only used by TransSlamCoord2Hmd for the head/camera.
     static HmdPose handPose(ByteBuffer data, int offset, boolean right) {
         if (offset < 0 || offset > data.limit() - HAND_POSE_BYTES ||
                 data.get(offset) != (right ? '1' : '0') || data.getInt(offset + 4) == 255) return null;
@@ -184,10 +270,19 @@ final class Cv10KitReport {
         float qw = data.getFloat(offset + 20), qx = data.getFloat(offset + 24);
         float qy = data.getFloat(offset + 28), qz = data.getFloat(offset + 32);
         float norm = qw * qw + qx * qx + qy * qy + qz * qz;
-        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z) || !(norm > 0.9f && norm < 1.1f)) {
+        float positionNorm = x * x + y * y + z * z;
+        // HandSDK positions are in SLAM world space, not head-relative; do not
+        // reject positions >3 m from the SLAM origin. Head-relative reach is
+        // validated in Cv10KitTrackingService against the live head pose.
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
+                || positionNorm < 1e-8f
+                || !(norm > 0.9f && norm < 1.1f)) {
             return null;
         }
-        return new HmdPose(x, y, z, new float[] {qx, qy, qz, qw});
+        // coordToHMD maps vector components (x, y, z) -> (x, z, -y) for both the
+        // pose vector and the quaternion vector part, keeping w unchanged.
+        float[] orientation = HeadPose.multiply(qx, qz, -qy, qw, -0.5f, -0.5f, -0.5f, 0.5f);
+        return new HmdPose(x, z, -y, orientation);
     }
 
     static Head head(byte[] report) {
@@ -216,6 +311,14 @@ final class Cv10KitReport {
     static StereoFrame stereo(ByteBuffer plane, int rowStride, int pixelStride) {
         Frame metadata = frame(plane, rowStride, pixelStride);
         return metadata == null ? null : new StereoFrame(metadata, plane, rowStride);
+    }
+
+    static StereoFrame stereoInto(byte[] raw, StereoFrame target) {
+        if (raw == null || raw.length < FRAME_WIDTH * FRAME_HEIGHT) return null;
+        Frame metadata = frame(ByteBuffer.wrap(raw), FRAME_WIDTH, 1);
+        if (metadata == null) return null;
+        target.fillPacked(metadata, raw);
+        return target;
     }
 
     static StereoFrame trackingFrame(ByteBuffer plane) {

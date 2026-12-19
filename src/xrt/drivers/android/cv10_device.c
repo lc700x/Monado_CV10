@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <math.h>
 
+#define CV10_KIT_HEAD_POSE_HOLD_NS 30000000000LL
+
 static const float cv10_eye_panel_meters = 0.0384f;
 static const float cv10_fov_degrees = 95.0f;
 
@@ -33,6 +35,10 @@ struct cv10_device
 	// Protected by kit_worker: keep the last optical position and the IMU-to-optical rotation after a loss.
 	struct xrt_vec3 kit_fallback_position;
 	struct xrt_quat kit_fallback_rotation;
+	// Low-rate SLAM supplies position; the glasses IMU supplies the high-rate
+	// orientation. This is the left-multiplied alignment from IMU to SLAM.
+	struct xrt_quat kit_imu_alignment;
+	bool kit_imu_alignment_valid;
 	bool kit_fallback_used;
 	bool use_kit;
 	bool cinema;
@@ -205,6 +211,10 @@ cv10_kit_worker(void *ptr)
 	if (jni_error(env) || !cls) goto done;
 	jmethodID read = (*env)->GetStaticMethodID(env, cls, "readPose", "([F)J");
 	if (jni_error(env) || !read) goto done;
+	jclass system_class = (*env)->FindClass(env, "java/lang/System");
+	if (jni_error(env) || !system_class) goto done;
+	jmethodID java_nano_time = (*env)->GetStaticMethodID(env, system_class, "nanoTime", "()J");
+	if (jni_error(env) || !java_nano_time) goto done;
 	// The tracking service places the controllers with the head orientation the app is
 	// rendered with. Without head SLAM that relation only exists here, in the USB-IMU
 	// history, so forward every new sample to it.
@@ -217,7 +227,8 @@ cv10_kit_worker(void *ptr)
 	d->kit_fallback_position.y = height;
 	os_thread_helper_unlock(&d->kit_worker);
 
-	int64_t previous = 0, last_head = 0;
+	int64_t previous = 0, last_head = 0, last_java_now = 0, last_native_pose = 0;
+	int64_t java_to_native_offset = 0, last_clock_log = 0;
 	struct xrt_quat correction = {0, 0, 0, 1};
 	const struct xrt_quat identity = {0, 0, 0, 1};
 	while (os_thread_helper_is_running(&d->kit_worker)) {
@@ -236,6 +247,20 @@ cv10_kit_worker(void *ptr)
 		int64_t time_ns = (*env)->CallStaticLongMethod(env, cls, read, buffer);
 		if (jni_error(env)) break;
 		if (time_ns > previous) {
+			jlong java_now_value = (*env)->CallStaticLongMethod(env, system_class, java_nano_time);
+			if (jni_error(env) || java_now_value <= 0) break;
+			int64_t java_now = (int64_t)java_now_value;
+			int64_t native_now = os_monotonic_get_ns();
+			int64_t observed_offset = native_now - java_now;
+			if (!last_java_now || observed_offset < java_to_native_offset) {
+				java_to_native_offset = observed_offset;
+			} else {
+				int64_t drift = (java_now - last_java_now) / 1000;
+				int64_t correction = observed_offset - java_to_native_offset;
+				java_to_native_offset += correction < drift ? correction : drift;
+			}
+			int64_t native_pose_ns = time_ns + java_to_native_offset;
+			if (native_pose_ns <= last_native_pose) native_pose_ns = last_native_pose + 1;
 			float v[13];
 			(*env)->GetFloatArrayRegion(env, buffer, 0, 13, v);
 			if (jni_error(env)) break;
@@ -247,7 +272,7 @@ cv10_kit_worker(void *ptr)
 			                          XRT_SPACE_RELATION_POSITION_VALID_BIT |
 			                          XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
 			struct xrt_space_relation imu;
-			enum m_relation_history_result imu_result = m_relation_history_get(d->history, time_ns, &imu);
+			enum m_relation_history_result imu_result = m_relation_history_get(d->history, native_pose_ns, &imu);
 			os_thread_helper_lock(&d->kit_worker);
 			d->kit_fallback_position = relation.pose.position;
 			bool aligned = imu_result == M_RELATION_HISTORY_RESULT_EXACT ||
@@ -263,7 +288,7 @@ cv10_kit_worker(void *ptr)
 			// Decay only the world-frame alignment error. Live head turns pass through.
 			float angle = 2.0f * acosf(fminf(1.0f, fabsf(correction.w)));
 			if (angle > 0.0007f) {
-				float dt = previous ? fminf(0.025f, (time_ns - previous) * 1e-9f) : 0.0f;
+				float dt = previous ? fminf(0.025f, (native_pose_ns - last_native_pose) * 1e-9f) : 0.0f;
 				float weight = fminf(1.0f - expf(-dt / 0.14f), dt * 0.55f / angle);
 				struct xrt_quat start = correction, raw = relation.pose.orientation;
 				math_quat_slerp(&start, &identity, weight, &correction);
@@ -284,16 +309,54 @@ cv10_kit_worker(void *ptr)
 				relation.relation_flags |= XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
 			}
 			if (aligned) {
-				struct xrt_quat inverse_imu;
+				struct xrt_quat inverse_imu, target;
 				math_quat_invert(&imu.pose.orientation, &inverse_imu);
-				math_quat_rotate(&relation.pose.orientation, &inverse_imu, &d->kit_fallback_rotation);
+				math_quat_rotate(&relation.pose.orientation, &inverse_imu, &target);
+				math_quat_normalize(&target);
+				if (!d->kit_imu_alignment_valid) {
+					d->kit_imu_alignment = target;
+					d->kit_imu_alignment_valid = true;
+					U_LOG_I("CV10 kit IMU orientation latched to SLAM reference");
+				} else {
+					// Continuously cancel slow glasses USB-IMU yaw drift against visual SLAM
+					// so world-locked windows (e.g. Wolvic) do not drift over time, while
+					// keeping fast head turns 100% on the low-latency 1000 Hz glasses IMU.
+					float dot = d->kit_imu_alignment.x * target.x + d->kit_imu_alignment.y * target.y +
+					            d->kit_imu_alignment.z * target.z + d->kit_imu_alignment.w * target.w;
+					float drift_angle = 2.0f * acosf(fminf(1.0f, fabsf(dot)));
+					if (drift_angle >= 0.60f) {
+						// Large step (e.g. USB-IMU reset or SLAM session reopen):
+						// re-latch immediately so head orientation cannot stay stuck wrong.
+						d->kit_imu_alignment = target;
+						U_LOG_I("CV10 kit IMU orientation re-latched (step=%.1f deg)",
+						        drift_angle * 180.0f / (float)M_PI);
+					} else if (drift_angle > 0.0005f) {
+						float dt = previous ? fminf(0.10f, fmaxf(0.0f, (native_pose_ns - last_native_pose) * 1e-9f)) : 0.0f;
+						float alpha = 1.0f - expf(-dt / 1.5f);
+						struct xrt_quat start = d->kit_imu_alignment;
+						math_quat_slerp(&start, &target, alpha, &d->kit_imu_alignment);
+						math_quat_normalize(&d->kit_imu_alignment);
+					}
+				}
+				d->kit_fallback_rotation = d->kit_imu_alignment;
 			}
 			os_thread_helper_unlock(&d->kit_worker);
-			m_relation_history_push(d->kit_history, &relation, time_ns);
+			m_relation_history_push(d->kit_history, &relation, native_pose_ns);
+			if (native_now - last_clock_log >= 2000000000LL) {
+				U_LOG_I("CV10 SLAM clock bridge offset=%.1f ms pose_age=%.1f ms",
+				        java_to_native_offset * 1e-6, (native_now - native_pose_ns) * 1e-6);
+				last_clock_log = native_now;
+			}
 			previous = time_ns;
+			last_java_now = java_now;
+			last_native_pose = native_pose_ns;
 		} else if (time_ns == 0 && previous != 0) {
 			m_relation_history_clear(d->kit_history);
 			previous = 0;
+			correction = identity;
+			os_thread_helper_lock(&d->kit_worker);
+			d->kit_imu_alignment_valid = false;
+			os_thread_helper_unlock(&d->kit_worker);
 		}
 		os_nanosleep(4000000);
 	}
@@ -349,6 +412,11 @@ cv10_worker(void *ptr)
 		if (sample_ns < 0 || (previous && (sample_ns <= previous || sample_ns - previous > 50000000))) {
 			m_relation_history_clear(d->history);
 			m_imu_3dof_reset(&d->fusion);
+			if (d->kit_history) {
+				os_thread_helper_lock(&d->kit_worker);
+				d->kit_imu_alignment_valid = false;
+				os_thread_helper_unlock(&d->kit_worker);
+			}
 			previous = 0;
 			last_mapped = 0;
 			peak_rad_s = 0;
@@ -423,20 +491,51 @@ cv10_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at_ns, stru
 	int64_t latest = 0;
 	struct xrt_space_relation last;
 	int64_t now = os_monotonic_get_ns();
-	// Match the Java-side 1s SLAM exclusivity window: at low stereo frame
-	// rates the 250ms gate kept falling back to rotation-only IMU poses.
-	if (d->kit_history && m_relation_history_get_latest(d->kit_history, &latest, &last) && now - latest <= 1000000000) {
-		*out = last;
-		if (at_ns < latest) {
-			struct xrt_space_relation historic;
-			if (m_relation_history_get(d->kit_history, at_ns, &historic) != M_RELATION_HISTORY_RESULT_INVALID) {
-				*out = historic;
+	// Hold the last world position through automatic SLAM session recovery.
+	// Java continues exposing that sample for the same interval while the IMU
+	// supplies live orientation, preventing OpenXR local-space jumps.
+	if (d->kit_history && m_relation_history_get_latest(d->kit_history, &latest, &last) &&
+	    now - latest <= CV10_KIT_HEAD_POSE_HOLD_NS) {
+		// The stock SLAM produces a visual position only every ~180ms. Keep
+		// the position source on that history, but take orientation from the
+		// 100Hz glasses IMU so the view does not freeze between visual poses.
+		int64_t kit_query = at_ns > 0 ? at_ns : latest;
+		if (kit_query > latest + 250000000) kit_query = latest + 250000000;
+		struct xrt_space_relation kit = last;
+		struct xrt_space_relation historic;
+		if (m_relation_history_get(d->kit_history, kit_query, &historic) != M_RELATION_HISTORY_RESULT_INVALID) {
+			kit = historic;
+		}
+		*out = kit;
+		if (now - latest > 1000000000LL) {
+			// The held position remains usable as a stable reference, but no
+			// longer claim that the visual tracker is actively tracking it.
+			out->relation_flags &= ~XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+		}
+		if (d->history) {
+			int64_t imu_latest = 0;
+			struct xrt_space_relation imu_last;
+			if (m_relation_history_get_latest(d->history, &imu_latest, &imu_last) && now - imu_latest <= 250000000) {
+				int64_t imu_query = at_ns > 0 ? at_ns : imu_latest;
+				if (imu_query > imu_latest + 50000000) imu_query = imu_latest + 50000000;
+				struct xrt_space_relation imu_at;
+				if (m_relation_history_get(d->history, imu_query, &imu_at) != M_RELATION_HISTORY_RESULT_INVALID) {
+					struct xrt_quat alignment;
+					bool alignment_valid;
+					os_thread_helper_lock(&d->kit_worker);
+					alignment = d->kit_imu_alignment;
+					alignment_valid = d->kit_imu_alignment_valid;
+					os_thread_helper_unlock(&d->kit_worker);
+					if (alignment_valid) {
+						math_quat_rotate(&alignment, &imu_at.pose.orientation, &out->pose.orientation);
+						math_quat_normalize(&out->pose.orientation);
+						if ((imu_at.relation_flags & XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT) != 0) {
+							math_quat_rotate_vec3(&alignment, &imu_at.angular_velocity, &out->angular_velocity);
+							out->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+						}
+					}
+				}
 			}
-		} else if (at_ns > latest) {
-			// Advance to the display time, never extrapolate across a stalled stream.
-			int64_t lead = at_ns - latest;
-			if (lead > 40000000) lead = 40000000;
-			m_predict_relation(&last, lead * 1e-9, out);
 		}
 		return XRT_SUCCESS;
 	}
@@ -561,17 +660,27 @@ cv10_device_create(void)
 	atomic_init(&d->eye_height, CV10_DEFAULT_EYE_HEIGHT_M);
 	d->kit_fallback_position = (struct xrt_vec3){0, CV10_DEFAULT_EYE_HEIGHT_M, 0};
 	d->kit_fallback_rotation = (struct xrt_quat){0, 0, 0, 1};
+	d->kit_imu_alignment = (struct xrt_quat){0, 0, 0, 1};
+	d->kit_imu_alignment_valid = false;
 	// Prefer 6DoF whenever a complete locator kit is available (auto-started
 	// by the capability probe), or when the user already started the service.
 	// Otherwise stay on the USB-IMU 3DoF path. Cinema (fixed-view) mode keeps
 	// the reference frame constant for the entire device lifetime.
+	bool pure3dof = cv10_kit_query("pure3DofRequested", true);
+	// Pure 3DoF disables only head translation from SLAM. Keep the normal
+	// USB-IMU head model and eye-height calibration; cinema is a separate fixed-view mode.
 	d->cinema = cv10_kit_mode("cinemaRequested");
 	bool six_dof_capable = cv10_kit_six_dof_capable();
 	bool tracking_requested = cv10_kit_mode("trackingRequested");
-	d->use_kit = !d->cinema && (six_dof_capable || tracking_requested);
-	U_LOG_E("CV10 tracking path: %s (sixDofCapable=%d, trackingRequested=%d)",
+	// Select the locator path as soon as the USB kit is enumerated. The first
+	// OpenXR system query can happen before Android grants USB permission and
+	// before the foreground tracking service starts. Locking the device to 3DoF
+	// at that moment prevents a later service start from ever supplying head SLAM.
+	bool kit_connected = cv10_kit_connected();
+	d->use_kit = !d->cinema && !pure3dof && (six_dof_capable || tracking_requested || kit_connected);
+	U_LOG_E("CV10 tracking path: %s (sixDofCapable=%d, trackingRequested=%d, pure3DoF=%d)",
 	        d->use_kit ? "6DoF locator kit" : "3DoF USB-IMU fallback",
-	        six_dof_capable ? 1 : 0, tracking_requested ? 1 : 0);
+	        six_dof_capable ? 1 : 0, tracking_requested ? 1 : 0, pure3dof ? 1 : 0);
 	xdev->hmd->view_count = 2;
 	// The stock CV10 runtime reports a symmetric 95-degree field of view for each eye.
 	const struct u_device_simple_info optics = {

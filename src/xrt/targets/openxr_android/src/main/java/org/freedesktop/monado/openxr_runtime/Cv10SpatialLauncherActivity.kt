@@ -17,6 +17,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -61,6 +63,36 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
     private var cf20Connected = false
     private var resumed = false
     private var controllerInputSince = Long.MAX_VALUE
+    private val batteryHandler = Handler(Looper.getMainLooper())
+    private var phoneBattery = -1
+    private var phoneCharging = false
+    private var kitLeftBattery = -1
+    private var kitRightBattery = -1
+    private var cf20Battery = -1
+    private val batteryRefresh = object : Runnable {
+        override fun run() {
+            if (!visible || isFinishing) return
+            updatePanel()
+            batteryHandler.postDelayed(this, BATTERY_REFRESH_MILLIS)
+        }
+    }
+    private val phoneBatteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = readPhoneBattery(intent)
+    }
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.hasExtra(Cv10ControllerLauncherInput.BATTERY_KIT_LEFT)) {
+                kitLeftBattery = intent.getIntExtra(Cv10ControllerLauncherInput.BATTERY_KIT_LEFT, -1)
+            }
+            if (intent.hasExtra(Cv10ControllerLauncherInput.BATTERY_KIT_RIGHT)) {
+                kitRightBattery = intent.getIntExtra(Cv10ControllerLauncherInput.BATTERY_KIT_RIGHT, -1)
+            }
+            if (intent.hasExtra(Cv10ControllerLauncherInput.BATTERY_CF20)) {
+                cf20Battery = intent.getIntExtra(Cv10ControllerLauncherInput.BATTERY_CF20, -1)
+            }
+            updatePanel()
+        }
+    }
     private val controllerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val kind = intent.getIntExtra(Cv10ControllerLauncherInput.KIND, 0)
@@ -152,6 +184,20 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
             this, controllerReceiver, IntentFilter(Cv10ControllerLauncherInput.EVENT),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this, batteryReceiver, IntentFilter(Cv10ControllerLauncherInput.BATTERY_EVENT),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        ContextCompat.registerReceiver(
+            this, phoneBatteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )?.let(::readPhoneBattery)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        goHome()
     }
 
     override fun onStart() {
@@ -161,6 +207,8 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
         xrOnly = apps.any { it.isXr }
         page = 0
         startRenderer()
+        batteryHandler.removeCallbacks(batteryRefresh)
+        batteryHandler.post(batteryRefresh)
     }
 
     override fun onResume() {
@@ -181,6 +229,7 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
 
     override fun onStop() {
         directLaunch.cancel()
+        batteryHandler.removeCallbacks(batteryRefresh)
         visible = false
         renderState?.stop = true
         super.onStop()
@@ -197,7 +246,10 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
     }
 
     override fun onDestroy() {
+        batteryHandler.removeCallbacks(batteryRefresh)
         unregisterReceiver(controllerReceiver)
+        unregisterReceiver(batteryReceiver)
+        unregisterReceiver(phoneBatteryReceiver)
         super.onDestroy()
     }
 
@@ -350,6 +402,16 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
         controls.invalidate()
     }
 
+    private fun readPhoneBattery(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        phoneBattery = if (level >= 0 && scale > 0) level * 100 / scale else -1
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        phoneCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        updatePanel()
+    }
+
     private fun canUseController(): Boolean =
         resumed && hasWindowFocus() && renderState?.ready == true && !closing
 
@@ -421,28 +483,109 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
             if (action != null) targets.add(HitTarget(rect, action))
         }
 
+        fun batteryIndicator(level: Int): Int = when {
+            level < 0 -> R.drawable.ic_cv10_statusbar_indicator_unknown
+            level > 75 -> R.drawable.ic_icon_statusbar_indicator
+            level > 50 -> R.drawable.ic_icon_statusbar_indicator_75
+            level > 25 -> R.drawable.ic_icon_statusbar_indicator_50
+            level > 10 -> R.drawable.ic_icon_statusbar_indicator_25
+            else -> R.drawable.ic_icon_statusbar_indicator_10
+        }
+
+        fun drawStatusDrawable(
+            resId: Int,
+            left: Float,
+            centerY: Float,
+            width: Float,
+            height: Float,
+            alpha: Int = 255,
+        ) {
+            val drawable: Drawable =
+                ContextCompat.getDrawable(this@Cv10SpatialLauncherActivity, resId) ?: return
+            drawable.mutate().alpha = alpha
+            drawable.setBounds(
+                left.toInt(),
+                (centerY - height / 2f).toInt(),
+                (left + width).toInt(),
+                (centerY + height / 2f).toInt(),
+            )
+            drawable.draw(canvas)
+        }
+
+        fun statusItem(
+            icon: Int,
+            left: Float,
+            centerY: Float,
+            level: Int,
+            charging: Boolean = false,
+            present: Boolean = true,
+        ) {
+            val alpha = if (present) 255 else 96
+            val iconWidth = 22f
+            val iconHeight = 34f
+            val indicatorWidth = 6f
+            val indicatorHeight = 18f
+            drawStatusDrawable(icon, left, centerY, iconWidth, iconHeight, alpha)
+            drawStatusDrawable(
+                batteryIndicator(level),
+                left + iconWidth + 8f,
+                centerY,
+                indicatorWidth,
+                indicatorHeight,
+                alpha,
+            )
+            if (charging) {
+                drawStatusDrawable(
+                    R.drawable.ic_cv10_statusbar_charging,
+                    left + iconWidth + 18f,
+                    centerY,
+                    12f,
+                    17f,
+                )
+            }
+        }
+
         canvas.drawColor(BACKGROUND)
-        label(getString(R.string.cv10_spatial_title), 48f, 65f, 440f, 52f, Color.WHITE, true)
-        button(R.string.cv10_spatial_xr_apps, RectF(516f, 31f, 738f, 99f), xrOnly) {
+        val statusY = 42f
+        statusItem(R.drawable.ic_cv10_statusbar_phone, 760f, statusY, phoneBattery, phoneCharging)
+        statusItem(
+            R.drawable.ic_icon_statusbar_leftcontroller, 880f, statusY, kitLeftBattery,
+            present = kitLeftBattery >= 0,
+        )
+        statusItem(
+            R.drawable.ic_icon_statusbar_rightcontroller, 980f, statusY, kitRightBattery,
+            present = kitRightBattery >= 0,
+        )
+        statusItem(
+            R.drawable.ic_icon_statusbar_controller_generic, 1080f, statusY, cf20Battery,
+            present = cf20Connected,
+        )
+
+        label(getString(R.string.cv10_spatial_title), 48f, 116f, 440f, 52f, Color.WHITE, true)
+        button(R.string.cv10_spatial_xr_apps, RectF(516f, 82f, 738f, 150f), xrOnly) {
             xrOnly = true
             page = 0
             updatePanel()
         }
-        button(R.string.cv10_spatial_all_apps, RectF(756f, 31f, 980f, 99f), !xrOnly) {
+        button(R.string.cv10_spatial_all_apps, RectF(756f, 82f, 980f, 150f), !xrOnly) {
             xrOnly = false
             page = 0
             updatePanel()
         }
-        button(R.string.cv10_spatial_close, RectF(1000f, 31f, 1232f, 99f), false) { close() }
+        button(R.string.cv10_spatial_close, RectF(1000f, 82f, 1232f, 150f), false) { close() }
 
         if (entries.isEmpty()) {
-            label(getString(R.string.cv10_spatial_empty), 48f, 330f, 1184f, 38f, MUTED)
+            label(getString(R.string.cv10_spatial_empty), 48f, 380f, 1184f, 38f, MUTED)
         }
         entries.drop(page * PAGE_SIZE).take(PAGE_SIZE).forEachIndexed { index, app ->
             val tileWidth = 582f
-            val tileHeight = 128f
+            val tileHeight = 124f
             val left = if (entries.size == 1) (PANEL_WIDTH - tileWidth) / 2f else 48f + (index % 2) * 602f
-            val top = if (entries.size == 1) (PANEL_HEIGHT - tileHeight) / 2f else 132f + (index / 2) * 147f
+            val top = if (entries.size == 1) {
+                (PANEL_HEIGHT - tileHeight) / 2f + 20f
+            } else {
+                190f + (index / 2) * 142f
+            }
             val rect = RectF(left, top, left + tileWidth, top + tileHeight)
             rounded(rect, 20f, TILE)
             val icon = try {
@@ -491,6 +634,7 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
         private const val TAG = "Cv10SpatialLauncher"
         private const val PAGE_SIZE = 6
         private const val STARTUP_NOTICE_MILLIS = 15_000L
+        private const val BATTERY_REFRESH_MILLIS = 2_000L
         private const val MONADO_CONNECT_ACTION = "org.freedesktop.monado.ipc.CONNECT"
         private const val XR_APP_HANDOFF_MILLIS = 3_000L
         private val BACKGROUND = Color.rgb(18, 24, 36)
@@ -540,7 +684,8 @@ internal class SpatialLauncherState(
     fun controllerBack() = onControllerBack()
 
     fun recenter() {
-        recenterCount.incrementAndGet()
+        val generation = recenterCount.incrementAndGet()
+        Log.i("Cv10RecenterProbe", "launcher_recenter generation=$generation ns=${System.nanoTime()}")
     }
 
     fun recenterGeneration(): Int = recenterCount.get()

@@ -20,7 +20,6 @@
     <string name="pad_phone_right">手机手柄：右手</string>
     <string name="pad_phone_off">手机手柄：关</string>
     <string name="pad_off_hint">长按打开控制菜单</string>
-    <string name="pad_sixdof_no_controllers">无手柄时也启用6DoF追踪</string>
     <string name="pad_capture">截屏头显</string>
     <string name="pad_screen_off">熄屏</string>
     <string name="pad_exit_app">退出当前应用</string>

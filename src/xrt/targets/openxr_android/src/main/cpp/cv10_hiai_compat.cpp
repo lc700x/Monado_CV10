@@ -13,6 +13,8 @@
 #include "SNPE/SNPEFactory.hpp"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -29,17 +31,72 @@
 
 namespace hiai {
 
-class AiTensorLegacy {
-public:
-	HIAI_DataType type = HIAI_DATATYPE_UINT8;
+// libVR6Dof.so allocates these classes in place inside its own shared_ptr
+// control blocks (mov w0, #0x50/#0xa0/#0xb8/#0x30 then operator new). Writing
+// past those budgets corrupts Scudo chunk headers. Keep our layouts within them.
+static_assert(sizeof(AiTensor) <= 0x38, "AiTensor exceeds libVR6Dof allocation budget");
+static_assert(sizeof(AiModelMngerClient) <= 0x88, "AiModelMngerClient exceeds libVR6Dof allocation budget");
+static_assert(sizeof(AiModelDescription) <= 0xa0, "AiModelDescription exceeds libVR6Dof allocation budget");
+static_assert(sizeof(AiModelBuilder) <= 0x18, "AiModelBuilder exceeds libVR6Dof allocation budget");
+
+// Fixed-point 640x480 -> 480x352 bilinear resize + /255 normalization written
+// directly into SNPE's ITensor buffer (eliminating both float scalar division
+// overhead and a 1.35 MB intermediate copy on every 30 Hz HandSDK frame).
+struct FixedLut {
+	int idx0;
+	int idx1;
+	uint16_t w0;
+	uint16_t w1;
+};
+
+struct ResizeLut {
+	static constexpr int src_w = 640, src_h = 480, dst_w = 480, dst_h = 352;
+	static constexpr int x_shift = 8;
+	static constexpr int y_shift = 8;
+	std::array<FixedLut, dst_w> x_lut{};
+	std::array<FixedLut, dst_h> y_lut{};
+
+	ResizeLut()
+	{
+		for (int x = 0; x < dst_w; ++x) {
+			const float fx = (static_cast<float>(x) + 0.5f) * src_w / dst_w - 0.5f;
+			const float fl = std::floor(fx);
+			const int x0 = std::clamp(static_cast<int>(fl), 0, src_w - 1);
+			const int x1 = std::min(x0 + 1, src_w - 1);
+			const float wx = std::clamp(fx - fl, 0.0f, 1.0f);
+			const uint16_t iw1 = static_cast<uint16_t>(std::lround(wx * (1 << x_shift)));
+			const uint16_t iw0 = static_cast<uint16_t>((1 << x_shift) - iw1);
+			x_lut[static_cast<size_t>(x)] = {x0, x1, iw0, iw1};
+		}
+		for (int y = 0; y < dst_h; ++y) {
+			const float fy = (static_cast<float>(y) + 0.5f) * src_h / dst_h - 0.5f;
+			const float fl = std::floor(fy);
+			const int y0 = std::clamp(static_cast<int>(fl), 0, src_h - 1);
+			const int y1 = std::min(y0 + 1, src_h - 1);
+			const float wy = std::clamp(fy - fl, 0.0f, 1.0f);
+			const uint16_t iw1 = static_cast<uint16_t>(std::lround(wy * (1 << y_shift)));
+			const uint16_t iw0 = static_cast<uint16_t>((1 << y_shift) - iw1);
+			y_lut[static_cast<size_t>(y)] = {y0, y1, iw0, iw1};
+		}
+	}
 };
 
 class AiModelMngerClientImpl {
 public:
 	std::unique_ptr<zdl::DlContainer::IDlContainer> container;
 	std::unique_ptr<zdl::SNPE::SNPE> snpe;
+	std::unique_ptr<zdl::DlSystem::ITensor> input_tensor;
+	std::vector<float> model_input;
+	std::vector<float> output_scratch;
 	std::mutex mutex;
 	uint32_t inference_count = 0;
+	double resize_ms_sum = 0.0;
+	double exec_ms_sum = 0.0;
+	double post_ms_sum = 0.0;
+	double max_total_ms = 0.0;
+#ifndef NDEBUG
+	std::string diagnostic_dir;
+#endif
 };
 
 class AiModelBuilderImpl {};
@@ -92,30 +149,36 @@ float_to_half(float value)
 		return static_cast<uint16_t>(sign | ((mantissa + 0x1000) >> 13));
 	}
 	if (exponent >= 31) return static_cast<uint16_t>(sign | 0x7c00 | (mantissa ? 0x0200 : 0));
-	return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10) | ((mantissa + 0x1000) >> 13));
+	// Rounding can produce mantissa 0x400. Add it so the carry advances the
+	// exponent (OR would turn values just below 0.5 into 0.25 for odd exponents).
+	return static_cast<uint16_t>(sign | ((static_cast<uint32_t>(exponent) << 10) + ((mantissa + 0x1000) >> 13)));
 }
 
 static void
 resize_y8_to_model_input(const uint8_t *source, float *destination, size_t batch)
 {
-	constexpr int src_w = 640, src_h = 480, dst_w = 480, dst_h = 352;
+	static const ResizeLut lut;
+	constexpr int src_w = ResizeLut::src_w, src_h = ResizeLut::src_h;
+	constexpr int dst_w = ResizeLut::dst_w, dst_h = ResizeLut::dst_h;
+	constexpr float inv_scale = 1.0f / (255.0f * static_cast<float>(1 << (ResizeLut::x_shift + ResizeLut::y_shift)));
 	for (size_t n = 0; n < batch; ++n) {
 		const uint8_t *plane = source + n * src_w * src_h;
 		float *out = destination + n * dst_w * dst_h;
 		for (int y = 0; y < dst_h; ++y) {
-			const float fy = (static_cast<float>(y) + 0.5f) * src_h / dst_h - 0.5f;
-			const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, src_h - 1);
-			const int y1 = std::min(y0 + 1, src_h - 1);
-			const float wy = std::clamp(fy - std::floor(fy), 0.0f, 1.0f);
+			const auto &yl = lut.y_lut[static_cast<size_t>(y)];
+			const uint8_t *row0 = plane + yl.idx0 * src_w;
+			const uint8_t *row1 = plane + yl.idx1 * src_w;
+			float *dst_row = out + y * dst_w;
+			const uint32_t wy0 = yl.w0;
+			const uint32_t wy1 = yl.w1;
+			// 480 / 640 = 3 / 4: every 3 destination pixels sample 4 source pixels.
 			for (int x = 0; x < dst_w; ++x) {
-				const float fx = (static_cast<float>(x) + 0.5f) * src_w / dst_w - 0.5f;
-				const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, src_w - 1);
-				const int x1 = std::min(x0 + 1, src_w - 1);
-				const float wx = std::clamp(fx - std::floor(fx), 0.0f, 1.0f);
-				const float top = plane[y0 * src_w + x0] * (1.0f - wx) + plane[y0 * src_w + x1] * wx;
-				const float bottom = plane[y1 * src_w + x0] * (1.0f - wx) + plane[y1 * src_w + x1] * wx;
-				const float luminance = top * (1.0f - wy) + bottom * wy;
-				out[y * dst_w + x] = std::max(0.0f, luminance - 16.0f) * (1.0f / 255.0f);
+				const auto &xl = lut.x_lut[static_cast<size_t>(x)];
+				const uint32_t top = static_cast<uint32_t>(row0[xl.idx0]) * xl.w0 +
+				                     static_cast<uint32_t>(row0[xl.idx1]) * xl.w1;
+				const uint32_t bot = static_cast<uint32_t>(row1[xl.idx0]) * xl.w0 +
+				                     static_cast<uint32_t>(row1[xl.idx1]) * xl.w1;
+				dst_row[x] = static_cast<float>(top * wy0 + bot * wy1) * inv_scale;
 			}
 		}
 	}
@@ -123,39 +186,42 @@ resize_y8_to_model_input(const uint8_t *source, float *destination, size_t batch
 
 static bool
 write_head(const zdl::DlSystem::ITensor *source, AiTensor *destination, uint32_t channels, uint32_t height,
-           uint32_t width)
+           uint32_t width, std::vector<float> &values)
 {
 	if (!source || !destination || !destination->GetBuffer()) return false;
 	const size_t elements = static_cast<size_t>(2) * channels * height * width;
 	if (source->getSize() != elements) return false;
 	const size_t destination_element_size = destination->GetSize() / elements;
 	if (destination->GetSize() % elements != 0 || (destination_element_size != 2 && destination_element_size != 4)) return false;
-	std::vector<float> values;
-	values.reserve(elements);
-	auto src = source->begin();
-	for (auto end = source->end(); src != end; ++src) values.push_back(*src);
-	if (values.size() != elements) return false;
+	const float *src_base = &(*source->cbegin());
+	if (!src_base) return false;
+	const size_t hw = static_cast<size_t>(height) * width;
+	const size_t chw = static_cast<size_t>(channels) * hw;
 	if (destination_element_size == 4) {
 		auto *dst = static_cast<float *>(destination->GetBuffer());
-		for (uint32_t n = 0; n < 2; ++n)
-			for (uint32_t c = 0; c < channels; ++c)
-				for (uint32_t y = 0; y < height; ++y)
-					for (uint32_t x = 0; x < width; ++x) {
-						const size_t src_index = ((static_cast<size_t>(n) * height + y) * width + x) * channels + c;
-						const size_t dst_index = ((static_cast<size_t>(n) * channels + c) * height + y) * width + x;
-						dst[dst_index] = values[src_index];
-					}
+		for (uint32_t n = 0; n < 2; ++n) {
+			const float *src_n = src_base + static_cast<size_t>(n) * chw;
+			float *dst_n = dst + static_cast<size_t>(n) * chw;
+			for (size_t pos = 0; pos < hw; ++pos) {
+				const float *src_p = src_n + pos * channels;
+				for (uint32_t c = 0; c < channels; ++c) {
+					dst_n[static_cast<size_t>(c) * hw + pos] = src_p[c];
+				}
+			}
+		}
 		return true;
 	}
 	auto *dst = static_cast<uint16_t *>(destination->GetBuffer());
-	for (uint32_t n = 0; n < 2; ++n)
-		for (uint32_t c = 0; c < channels; ++c)
-			for (uint32_t y = 0; y < height; ++y)
-				for (uint32_t x = 0; x < width; ++x) {
-					const size_t src_index = ((static_cast<size_t>(n) * height + y) * width + x) * channels + c;
-					const size_t dst_index = ((static_cast<size_t>(n) * channels + c) * height + y) * width + x;
-					dst[dst_index] = float_to_half(values[src_index]);
-				}
+	for (uint32_t n = 0; n < 2; ++n) {
+		const float *src_n = src_base + static_cast<size_t>(n) * chw;
+		uint16_t *dst_n = dst + static_cast<size_t>(n) * chw;
+		for (size_t pos = 0; pos < hw; ++pos) {
+			const float *src_p = src_n + pos * channels;
+			for (uint32_t c = 0; c < channels; ++c) {
+				dst_n[static_cast<size_t>(c) * hw + pos] = float_to_half(src_p[c]);
+			}
+		}
+	}
 	return true;
 }
 
@@ -239,8 +305,6 @@ AiTensor::Init(const TensorDimension *dim, HIAI_DataType type)
 	buffer_ = next;
 	size_ = static_cast<uint32_t>(bytes);
 	tensorDimension_ = *dim;
-	tensorLegacy_ = std::make_shared<AiTensorLegacy>();
-	static_cast<AiTensorLegacy *>(tensorLegacy_.get())->type = type;
 	return AI_SUCCESS;
 }
 
@@ -389,6 +453,13 @@ AiModelMngerClient::Load(std::vector<std::shared_ptr<AiModelDescription>> &model
 	std::lock_guard<std::mutex> lock(clientImpl_->mutex);
 	clientImpl_->container = std::move(container);
 	clientImpl_->snpe = std::move(snpe);
+	zdl::DlSystem::TensorShape input_shape({2, 352, 480, 1});
+	clientImpl_->input_tensor = zdl::SNPE::SNPEFactory::getTensorFactory().createTensor(input_shape);
+	clientImpl_->model_input.resize(2u * 352u * 480u);
+	clientImpl_->output_scratch.reserve(2u * 18u * 22u * 30u);
+#ifndef NDEBUG
+	clientImpl_->diagnostic_dir = path.substr(0, path.find_last_of("/\\"));
+#endif
 	return AI_SUCCESS;
 }
 
@@ -415,27 +486,88 @@ AiModelMngerClient::Process(AiContext &, std::vector<std::shared_ptr<AiTensor>> 
 	if (!clientImpl_->snpe) return AI_NOT_INIT;
 	constexpr size_t source_pixels = 2u * 640u * 480u;
 	if (inputs[0]->GetSize() != source_pixels || !inputs[0]->GetBuffer()) return AI_INVALID_PARA;
+#ifndef NDEBUG
+	if (clientImpl_->inference_count < 3 && !clientImpl_->diagnostic_dir.empty()) {
+		std::string diagnostic_path = clientImpl_->diagnostic_dir + "/hiai-input-"
+		                              + std::to_string(clientImpl_->inference_count) + ".y8";
+		std::ofstream capture(diagnostic_path, std::ios::binary);
+		capture.write(static_cast<const char *>(inputs[0]->GetBuffer()), source_pixels);
+		if (capture) __android_log_print(ANDROID_LOG_INFO, "Cv10SnpeHiai", "Saved diagnostic input: %s",
+		                                diagnostic_path.c_str());
+	}
+#endif
 	if (clientImpl_->inference_count == 0) {
 		__android_log_print(ANDROID_LOG_INFO, "Cv10SnpeHiai", "HTP tensor bytes input=%u output0=%u output1=%u",
 		                    inputs[0]->GetSize(), outputs[0]->GetSize(), outputs[1]->GetSize());
 	}
-	zdl::DlSystem::TensorShape shape({2, 352, 480, 1});
-	auto input = zdl::SNPE::SNPEFactory::getTensorFactory().createTensor(shape);
-	if (!input || input->getSize() != 2u * 352u * 480u) return AI_FAILED;
-	std::vector<float> model_input(2u * 352u * 480u);
-	resize_y8_to_model_input(static_cast<const uint8_t *>(inputs[0]->GetBuffer()), model_input.data(), 2);
-	auto input_it = input->begin();
-	for (float value : model_input) {
-		*input_it = value;
-		++input_it;
+	if (!clientImpl_->input_tensor || clientImpl_->input_tensor->getSize() != 2u * 352u * 480u) {
+		zdl::DlSystem::TensorShape shape({2, 352, 480, 1});
+		clientImpl_->input_tensor = zdl::SNPE::SNPEFactory::getTensorFactory().createTensor(shape);
+		if (!clientImpl_->input_tensor || clientImpl_->input_tensor->getSize() != 2u * 352u * 480u) return AI_FAILED;
 	}
+	if (clientImpl_->model_input.size() != 2u * 352u * 480u) {
+		clientImpl_->model_input.resize(2u * 352u * 480u);
+	}
+	using Clock = std::chrono::steady_clock;
+	const auto t0 = Clock::now();
+	// ITensor::begin() is a trivial pointer-backed iterator (ITensorItr), so
+	// &(*begin()) gives direct contiguous float* access with zero copy.
+	float *tensor_ptr = &(*clientImpl_->input_tensor->begin());
+	if (tensor_ptr) {
+		resize_y8_to_model_input(static_cast<const uint8_t *>(inputs[0]->GetBuffer()), tensor_ptr, 2);
+	} else {
+		resize_y8_to_model_input(static_cast<const uint8_t *>(inputs[0]->GetBuffer()), clientImpl_->model_input.data(), 2);
+		std::copy(clientImpl_->model_input.begin(), clientImpl_->model_input.end(), clientImpl_->input_tensor->begin());
+	}
+	const auto t1 = Clock::now();
 	zdl::DlSystem::TensorMap output_map;
-	if (!clientImpl_->snpe->execute(input.get(), output_map)) {
+	if (!clientImpl_->snpe->execute(clientImpl_->input_tensor.get(), output_map)) {
 		__android_log_print(ANDROID_LOG_ERROR, "Cv10SnpeHiai", "SNPE HTP inference failed");
 		return AI_FAILED;
 	}
-	if (!write_head(output_map.getTensor("hand_head_0"), outputs[0].get(), 18, 22, 30) ||
-	    !write_head(output_map.getTensor("hand_head_1"), outputs[1].get(), 18, 11, 15)) return AI_FAILED;
+	const auto t2 = Clock::now();
+	if (!write_head(output_map.getTensor("hand_head_0"), outputs[0].get(), 18, 22, 30, clientImpl_->output_scratch) ||
+	    !write_head(output_map.getTensor("hand_head_1"), outputs[1].get(), 18, 11, 15, clientImpl_->output_scratch)) {
+		return AI_FAILED;
+	}
+	const auto t3 = Clock::now();
+	const double resize_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+	const double exec_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+	const double post_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+	const double total_ms = resize_ms + exec_ms + post_ms;
+	clientImpl_->resize_ms_sum += resize_ms;
+	clientImpl_->exec_ms_sum += exec_ms;
+	clientImpl_->post_ms_sum += post_ms;
+	if (total_ms > clientImpl_->max_total_ms) clientImpl_->max_total_ms = total_ms;
+	if (((clientImpl_->inference_count + 1) % 100u) == 0u) {
+		__android_log_print(ANDROID_LOG_INFO, "Cv10SnpeHiai",
+		                    "HTP timing n=%u avg_ms resize=%.2f exec=%.2f post=%.2f total=%.2f max=%.2f",
+		                    clientImpl_->inference_count + 1,
+		                    clientImpl_->resize_ms_sum / 100.0,
+		                    clientImpl_->exec_ms_sum / 100.0,
+		                    clientImpl_->post_ms_sum / 100.0,
+		                    (clientImpl_->resize_ms_sum + clientImpl_->exec_ms_sum + clientImpl_->post_ms_sum) / 100.0,
+		                    clientImpl_->max_total_ms);
+		clientImpl_->resize_ms_sum = 0.0;
+		clientImpl_->exec_ms_sum = 0.0;
+		clientImpl_->post_ms_sum = 0.0;
+		clientImpl_->max_total_ms = 0.0;
+	}
+#ifndef NDEBUG
+	if (clientImpl_->inference_count < 3 && !clientImpl_->diagnostic_dir.empty()) {
+		for (size_t i = 0; i < outputs.size(); ++i) {
+			const auto &output = outputs[i];
+			if (!output || !output->GetBuffer()) continue;
+			std::string diagnostic_path = clientImpl_->diagnostic_dir + "/hiai-output-"
+			                              + std::to_string(clientImpl_->inference_count) + "-"
+			                              + std::to_string(i) + ".fp16";
+			std::ofstream capture(diagnostic_path, std::ios::binary);
+			capture.write(static_cast<const char *>(output->GetBuffer()), output->GetSize());
+			if (capture) __android_log_print(ANDROID_LOG_INFO, "Cv10SnpeHiai", "Saved diagnostic output: %s",
+			                                diagnostic_path.c_str());
+		}
+	}
+#endif
 	if (clientImpl_->inference_count < 3) {
 		__android_log_print(ANDROID_LOG_INFO, "Cv10SnpeHiai", "Completed HTP hand inference %u",
 		                    clientImpl_->inference_count + 1);
@@ -474,6 +606,7 @@ AiModelMngerClient::UnLoadModel()
 {
 	if (!clientImpl_) return AI_SUCCESS;
 	std::lock_guard<std::mutex> lock(clientImpl_->mutex);
+	clientImpl_->input_tensor.reset();
 	clientImpl_->snpe.reset();
 	clientImpl_->container.reset();
 	return AI_SUCCESS;

@@ -20,7 +20,6 @@
     <string name="pad_phone_right">Phone controller: right hand</string>
     <string name="pad_phone_off">Phone controller: off</string>
     <string name="pad_off_hint">Long-press for controls</string>
-    <string name="pad_sixdof_no_controllers">6DoF tracking without controllers</string>
     <string name="pad_capture">Headset screenshot</string>
     <string name="pad_screen_off">Turn off screen</string>
     <string name="pad_exit_app">Exit current app</string>

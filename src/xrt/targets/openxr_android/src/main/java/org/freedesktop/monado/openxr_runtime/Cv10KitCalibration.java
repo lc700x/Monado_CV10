@@ -59,6 +59,57 @@ final class Cv10KitCalibration {
         }
     }
 
+    static java.io.File cacheFile(java.io.File directory, Component component) {
+        return new java.io.File(directory, "cv10-hand-calibration-" + component.filename + ".bin");
+    }
+
+    static void saveCached(java.io.File directory, Component component, Calibration calibration) {
+        if (directory == null || calibration == null || calibration.data == null) return;
+        try {
+            if (!directory.isDirectory() && !directory.mkdirs()) return;
+            java.io.File target = cacheFile(directory, component);
+            java.io.File staged = java.io.File.createTempFile("cv10-cal-", ".tmp", directory);
+            byte[] hash = calibration.deviceHash == null ? new byte[0] : calibration.deviceHash;
+            ByteBuffer out = ByteBuffer.allocate(12 + hash.length + calibration.data.length)
+                    .order(ByteOrder.LITTLE_ENDIAN);
+            out.putInt(0x43563130); // "CV10"
+            out.putInt(calibration.dialect);
+            out.putInt(hash.length);
+            out.put(hash);
+            out.put(calibration.data);
+            java.nio.file.Files.write(staged.toPath(), out.array());
+            if (!staged.renameTo(target)) {
+                java.nio.file.Files.move(staged.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    static Calibration loadCached(java.io.File directory, Component component) {
+        if (directory == null) return null;
+        java.io.File source = cacheFile(directory, component);
+        if (!source.isFile()) return null;
+        try {
+            byte[] raw = java.nio.file.Files.readAllBytes(source.toPath());
+            if (raw.length < 16) return null;
+            ByteBuffer in = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+            if (in.getInt() != 0x43563130) return null;
+            int dialect = in.getInt();
+            int hashLen = in.getInt();
+            if (hashLen < 0 || hashLen > 128 || 12 + hashLen >= raw.length) return null;
+            int dataLen = raw.length - 12 - hashLen;
+            if (dataLen <= 0 || dataLen > MAX_CALIBRATION_BYTES) return null;
+            byte[] hash = new byte[hashLen];
+            byte[] data = new byte[dataLen];
+            in.get(hash);
+            in.get(data);
+            return new Calibration(hash, data, dialect);
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     static final class CameraCalibration {
         final int id, width, height, rollingMode, distortionMode;
         final float framesPerSecond, autofocusCode, pixelSigma;
@@ -136,8 +187,13 @@ final class Cv10KitCalibration {
             this.imu = imu;
             fields.position(0x40);
             double[] handleToImu = readDoubles(fields, 7);
-            if (handleToImu[0] == 0 && handleToImu[1] == 0 && handleToImu[2] == 0 && handleToImu[3] == 0) {
+            double quaternionNorm = handleToImu[0] * handleToImu[0] + handleToImu[1] * handleToImu[1]
+                    + handleToImu[2] * handleToImu[2] + handleToImu[3] * handleToImu[3];
+            if (!(quaternionNorm > 0.9 && quaternionNorm < 1.1)) {
                 throw new IOException("Invalid hand extrinsic rotation");
+            }
+            for (double value : handleToImu) {
+                if (!Double.isFinite(value)) throw new IOException("Invalid hand extrinsic translation");
             }
             double x = -handleToImu[0], y = -handleToImu[1], z = -handleToImu[2], w = handleToImu[3];
             double px = -handleToImu[4], py = -handleToImu[5], pz = -handleToImu[6];
@@ -150,9 +206,21 @@ final class Cv10KitCalibration {
 
             fields.position(0x98);
             ledPositions = new double[16][];
+            boolean anyLed = false;
+            int plausibleLeds = 0;
             for (int i = 0; i < ledPositions.length; i++) {
                 ledPositions[i] = readDoubles(fields, 3);
+                double maxAbs = 0;
+                for (double value : ledPositions[i]) {
+                    if (!Double.isFinite(value)) throw new IOException("Invalid hand LED calibration");
+                    maxAbs = Math.max(maxAbs, Math.abs(value));
+                }
+                if (maxAbs > 0) anyLed = true;
+                if (maxAbs >= 0.005 && maxAbs <= 0.5) plausibleLeds++;
             }
+            // All-zero LED blocks are valid (the factory template supplies the
+            // geometry); denormal/garbage chunks from a flaky HID reply are not.
+            if (anyLed && plausibleLeds < 8) throw new IOException("Invalid hand LED calibration");
             cameraToImuDelaySeconds = fields.getDouble();
             if (!Double.isFinite(cameraToImuDelaySeconds)) throw new IOException("Invalid hand camera to IMU delay");
         }
@@ -178,7 +246,8 @@ final class Cv10KitCalibration {
 
     static HandCalibration hand(byte[] data) throws IOException {
         ImuCalibration imu = imu(data, HAND_IMU);
-        if (imu.gyroHz < 11 || imu.accelHz < 11) throw new IOException("Invalid hand IMU rate");
+        if (imu.gyroHz < 11 || imu.accelHz < 11) throw new IOException("Invalid hand IMU rate "
+                + imu.gyroHz + "/" + imu.accelHz);
         return new HandCalibration(ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN), imu);
     }
 

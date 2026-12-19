@@ -23,6 +23,7 @@ private:
 	struct Model
 	{
 		XrRenderModelIdEXT id = XR_NULL_RENDER_MODEL_ID_EXT;
+		XrPath hand = XR_NULL_PATH;
 		XrRenderModelEXT handle = XR_NULL_HANDLE;
 		XrSpace space = XR_NULL_HANDLE;
 		XrPosef pose{};

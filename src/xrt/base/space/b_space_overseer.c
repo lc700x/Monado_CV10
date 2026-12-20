@@ -1109,13 +1109,16 @@ b_space_overseer_recenter_local_pair(struct xrt_space_overseer *xso,
 	/*
 	 * Calculate new offsets for the spaces.
 	 *
-	 * The OEM HOME gesture is a yaw reset (libvrsdk: hvrTrackingResetYaw /
-	 * Helmet::resetYaw), so always project the gaze onto the floor and keep
-	 * the horizon level. Keeping the head pitch here tilted the world when
-	 * HOME was pressed while looking up or down, which moved the screen off
-	 * its expected height.
+	 * Long-pressing HOME behaves like Meta's lying-down recenter: the view
+	 * has to end up facing the face, so keep the full current head
+	 * orientation including pitch and roll. For CV10 the stage space is an
+	 * overseer-managed null space, so the same orientation is applied to
+	 * local, local_floor and stage and the world tilts with the head.
+	 * Driver-provided stage systems keep the flat yaw-only reset.
 	 */
-	{
+	struct u_space *ustage = u_space(uso->base.semantic.stage);
+	bool flat_recenter = !(ustage != NULL && space_is_offset_compatible(ustage));
+	if (flat_recenter) {
 		// Project the actual forward ray onto the floor, also when the headset is rolled.
 		const struct xrt_vec3 forward = {0, 0, -1}, up = {0, 1, 0};
 		struct xrt_vec3 gaze;
@@ -1123,8 +1126,6 @@ b_space_overseer_recenter_local_pair(struct xrt_space_overseer *xso,
 		if (gaze.x * gaze.x + gaze.z * gaze.z < 0.0001f) goto err_unlock;
 		math_quat_from_angle_vector(atan2f(-gaze.x, -gaze.z), &up, &rel.pose.orientation);
 	}
-
-	struct u_space *ustage = u_space(uso->base.semantic.stage);
 
 	struct xrt_pose local_offset, local_floor_offset;
 	get_offset_or_ident_read_locked(ulocal, &local_offset);

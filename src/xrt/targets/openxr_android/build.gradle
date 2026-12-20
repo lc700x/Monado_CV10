@@ -220,7 +220,7 @@ android {
         targetSdkVersion project.sharedTargetSdk
 
         versionCode = 120
-        versionName = '0.1.4-rc.17'
+        versionName = '0.1.4-rc.18'
 
         println versionName
         println versionCode

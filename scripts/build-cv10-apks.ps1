@@ -1,20 +1,40 @@
 param(
     [Parameter(Mandatory)][string]$OutputDir,
     [switch]$UnifiedPreview,
-    [ValidateSet('arm64-v8a','armeabi-v7a')][string]$PreviewAbi
+    [ValidateSet('arm64-v8a','armeabi-v7a')][string]$PreviewAbi,
+    [switch]$NoEmbeddedModels
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$version = '0.1.4-rc.17'
+$version = '0.1.4-rc.18'
 if ($PreviewAbi -and !$UnifiedPreview) { throw 'PreviewAbi requires UnifiedPreview' }
+
+# The interaction render models ship inside the runtime so that 3D Home can draw
+# the CF20 grip and the 6DoF kit grips without any user supplied file. Without
+# them the runtime enumerates no render model for those hands.
+$modelArguments = @()
+if (!$NoEmbeddedModels) {
+    $cf20Model = Join-Path $root 'assets/models/cf20/cv20_cf20.glb'
+    $kitModelDir = Join-Path $root 'assets/models/kit'
+    if (!(Test-Path -LiteralPath $cf20Model -PathType Leaf)) { throw "CF20 render model missing: $cf20Model" }
+    foreach ($hand in 'left', 'right') {
+        $kitModel = Join-Path $kitModelDir "cv10_kit_$hand.glb"
+        if (!(Test-Path -LiteralPath $kitModel -PathType Leaf)) { throw "6DoF kit render model missing: $kitModel" }
+    }
+    $modelArguments = @(
+        "-Pcv10ControllerModel=$cf20Model",
+        "-Pcv10KitControllerModelDir=$kitModelDir"
+    )
+}
+
 $builds = if ($UnifiedPreview) {
-    $arguments = @('-Pcv10LauncherPreview=true')
+    $arguments = @('-Pcv10LauncherPreview=true') + $modelArguments
     if ($PreviewAbi) { $arguments += "-Pcv10Abi=$PreviewAbi" }
     $suffix = if ($PreviewAbi) { "-$PreviewAbi" } else { "-universal" }
     @{ Name = "Monado-CV10-$version$suffix.apk"; Arguments = $arguments }
 } else {
     foreach ($abi in 'arm64-v8a', 'armeabi-v7a') {
-        @{ Name = "Monado-CV10-$version-$abi.apk"; Arguments = @("-Pcv10Abi=$abi") }
+        @{ Name = "Monado-CV10-$version-$abi.apk"; Arguments = @("-Pcv10Abi=$abi") + $modelArguments }
     }
 }
 $bt = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'

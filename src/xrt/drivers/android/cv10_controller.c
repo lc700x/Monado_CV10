@@ -998,15 +998,26 @@ place_kit_pointer(struct cv10_controller *d, int64_t at_ns, struct xrt_space_rel
 	}
 	struct xrt_quat relative = out->pose.orientation;
 	math_quat_rotate(&d->pointer_heading, &relative, &out->pose.orientation);
-	// Match the CF20 arm model's neutral wrist height: 0.75 m below the eye line.
-	const struct xrt_vec3 shoulder = {d->right ? 0.19f : -0.19f, -0.75f, -0.21f};
-	const struct xrt_vec3 reach = {0, 0, -0.24f};
-	struct xrt_vec3 wrist, arm;
-	math_quat_rotate_vec3(&d->pointer_heading, &shoulder, &wrist);
-	math_quat_rotate_vec3(&out->pose.orientation, &reach, &arm);
-	out->pose.position = head.pose.position;
-	math_vec3_accum(&wrist, &out->pose.position);
-	math_vec3_accum(&arm, &out->pose.position);
+	// In 3DoF IMU pointer mode use the same orientation-only torso/arm model as
+	// the phone and CF20 controllers, so every controller type shares one wrist
+	// placement algorithm. The model anchors the wrist to the head position, so
+	// keep the fixed shoulder estimate only as a fallback when the head pose has
+	// no valid position (the arm model would otherwise clear the position flag).
+	if ((head.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0) {
+		struct xrt_space_relation arm_hand = *out;
+		cv10_arm_model_apply(&d->arm, at_ns, &head, d->right, &arm_hand);
+		out->pose.position = arm_hand.pose.position;
+	} else {
+		// Match the CF20 arm model's neutral wrist height: 0.75 m below the eye line.
+		const struct xrt_vec3 shoulder = {d->right ? 0.19f : -0.19f, -0.75f, -0.21f};
+		const struct xrt_vec3 reach = {0, 0, -0.24f};
+		struct xrt_vec3 wrist, arm;
+		math_quat_rotate_vec3(&d->pointer_heading, &shoulder, &wrist);
+		math_quat_rotate_vec3(&out->pose.orientation, &reach, &arm);
+		out->pose.position = head.pose.position;
+		math_vec3_accum(&wrist, &out->pose.position);
+		math_vec3_accum(&arm, &out->pose.position);
+	}
 	const struct xrt_vec3 wrist_pos = out->pose.position;
 	out->relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 	                      XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |

@@ -490,6 +490,27 @@ oxr_xrGetCurrentInteractionProfile(XrSession session,
 
 	OXR_SESSION_CHECK_ATTACHED_AND_RET(sess, &log);
 
+	/*
+	 * The interaction profiles are resolved as part of xrSyncActions, but a
+	 * client is allowed to query the current interaction profile as soon as
+	 * the action sets have been attached, which happens before the first
+	 * sync. Resolve the profiles on demand so that such an early query
+	 * returns a usable profile instead of XR_NULL_PATH. A client that only
+	 * listens for the interaction profile changed event would otherwise not
+	 * learn the profile until the next sync, and a client that queries once
+	 * during start up would never learn it at all.
+	 */
+	{
+		bool profile_changed = false;
+		XrResult refresh_ret = oxr_action_refresh_interaction_profiles(&log, sess, &profile_changed);
+		if (XR_FAILED(refresh_ret)) {
+			return refresh_ret;
+		}
+		if (profile_changed) {
+			oxr_event_push_XrEventDataInteractionProfileChanged(&log, sess);
+		}
+	}
+
 	XrResult ret = oxr_action_get_current_interaction_profile( //
 	    &log,                                                  //
 	    &inst->path_cache,                                     //

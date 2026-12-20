@@ -1342,6 +1342,42 @@ session_clear_action_bindings(struct oxr_session_action_context *action_context)
 	}
 }
 
+/*!
+ * @private
+ * @memberof oxr_session_action_context
+ *
+ * Store the resolved interaction profiles in the action context.
+ *
+ * This code will only update the cache or generate events if there is a
+ * profile mapped to the subaction path. Meaning it won't update the cache
+ * or generate events when a controller goes away, basically latching the
+ * interaction profile to the last active device.
+ *
+ * @return true if any of the stored profiles changed.
+ */
+static bool
+session_populate_profiles(struct oxr_session_action_context *action_context,
+                          const struct oxr_profiles_per_subaction *profiles)
+{
+	bool interaction_profile_changed = false;
+
+#define POPULATE_PROFILE(X)                                                                                            \
+	do {                                                                                                           \
+		XrPath path = profiles->X.profile != NULL ? profiles->X.profile->path : XR_NULL_PATH;                 \
+		if (path == XR_NULL_PATH) {                                                                            \
+			break; /* Only update on "active" interaction profiles per sub-action path. */                 \
+		}                                                                                                      \
+		if (action_context->X != path) {                                                                       \
+			action_context->X = path;                                                                      \
+			interaction_profile_changed = true;                                                            \
+		}                                                                                                      \
+	} while (false);
+	OXR_FOR_EACH_VALID_SUBACTION_PATH(POPULATE_PROFILE)
+#undef POPULATE_PROFILE
+
+	return interaction_profile_changed;
+}
+
 static XrResult
 session_update_action_bindings(struct oxr_logger *log,
                                struct oxr_instance *inst,
@@ -1372,29 +1408,41 @@ session_update_action_bindings(struct oxr_logger *log,
 		}
 	}
 
-	bool interaction_profile_changed = false;
+	*out_interaction_profile_changed = session_populate_profiles(action_context, &profiles);
 
-	/*
-	 * This code will only send events (and update the bindings) if there
-	 * is a profile mapped to the subaction path. Meaning it won't update
-	 * the cache or generate events when a controller goes away, basically
-	 * latching the interaction profile to the last active device.
-	 */
-#define POPULATE_PROFILE(X)                                                                                            \
-	do {                                                                                                           \
-		XrPath path = profiles.X.profile != NULL ? profiles.X.profile->path : XR_NULL_PATH;                    \
-		if (path == XR_NULL_PATH) {                                                                            \
-			break; /* Only update on "active" interaction profiles per sub-action path. */                 \
-		}                                                                                                      \
-		if (action_context->X != path) {                                                                       \
-			action_context->X = path;                                                                      \
-			interaction_profile_changed = true;                                                            \
-		}                                                                                                      \
-	} while (false);
-	OXR_FOR_EACH_VALID_SUBACTION_PATH(POPULATE_PROFILE)
-#undef POPULATE_PROFILE
+	return XR_SUCCESS;
+}
 
-	*out_interaction_profile_changed = interaction_profile_changed;
+XrResult
+oxr_action_refresh_interaction_profiles(struct oxr_logger *log, struct oxr_session *sess, bool *out_changed)
+{
+	struct oxr_instance *inst = sess->sys->inst;
+	struct oxr_session_action_context *action_context = &sess->action_context;
+
+	struct oxr_roles roles = XRT_STRUCT_INIT;
+	XrResult result = oxr_roles_init_on_stack(log, &roles, sess->sys);
+	if (result != XR_SUCCESS) {
+		// Only returns XR_ERROR_RUNTIME_FAILURE
+		return result;
+	}
+
+	os_mutex_lock(&action_context->sync_actions_mutex);
+
+	struct oxr_profiles_per_subaction profiles = {0};
+	resolve_binding_infos_from_roles( //
+	    log,                                     //
+	    &inst->path_cache,                       //
+	    action_context,                          //
+	    &action_context->profiles_on_attachment, //
+	    &roles,                                  //
+	    inst->debug_bindings,                    //
+	    &profiles);                              //
+
+	bool changed = session_populate_profiles(action_context, &profiles);
+
+	os_mutex_unlock(&action_context->sync_actions_mutex);
+
+	*out_changed = changed;
 
 	return XR_SUCCESS;
 }
@@ -1406,6 +1454,8 @@ session_sync_io_cache_locked(struct oxr_logger *log,
                              const struct oxr_roles *roles,
                              bool *out_interaction_profile_changed)
 {
+	*out_interaction_profile_changed = false;
+
 	bool io_cache_stale = false;
 	XrResult sync_ret = oxr_io_cache_sync(log, &sess_context->io_cache, &io_cache_stale);
 	if (sync_ret != XR_SUCCESS || !io_cache_stale) {
@@ -1528,6 +1578,7 @@ oxr_action_sync_data_with_context(struct oxr_logger *log,
 
 	// Should we redo the bindings?
 	{
+		bool profiles_changed = false;
 		os_mutex_lock(&sess_context->sync_actions_mutex);
 		if (sess_context->dynamic_roles_generation_id < roles.roles.generation_id) {
 			sess_context->dynamic_roles_generation_id = roles.roles.generation_id;
@@ -1536,13 +1587,16 @@ oxr_action_sync_data_with_context(struct oxr_logger *log,
 			    inst,                                             //
 			    sess_context,                                     //
 			    &roles,                                           //
-			    out_interaction_profile_changed);                 //
+			    &profiles_changed);                               //
 			if (update_ret != XR_SUCCESS) {
 				os_mutex_unlock(&sess_context->sync_actions_mutex);
 				return update_ret;
 			}
 		}
 		os_mutex_unlock(&sess_context->sync_actions_mutex);
+		if (profiles_changed) {
+			*out_interaction_profile_changed = true;
+		}
 	}
 
 	if (countActionSets == 0) {
@@ -1559,10 +1613,14 @@ oxr_action_sync_data_with_context(struct oxr_logger *log,
 	 */
 	XrResult sync_ret;
 	os_mutex_lock(&sess_context->sync_actions_mutex);
-	sync_ret = session_sync_io_cache_locked(log, inst, sess_context, &roles, out_interaction_profile_changed);
+	bool cache_changed = false;
+	sync_ret = session_sync_io_cache_locked(log, inst, sess_context, &roles, &cache_changed);
 	os_mutex_unlock(&sess_context->sync_actions_mutex);
-	if (sync_ret != XR_SUCCESS) {
+	if (XR_FAILED(sync_ret)) {
 		return sync_ret;
+	}
+	if (cache_changed) {
+		*out_interaction_profile_changed = true;
 	}
 
 	// Reset all action set attachments.

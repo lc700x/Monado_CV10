@@ -123,6 +123,27 @@ oxr_action_sync_data_with_context(struct oxr_logger *log,
 
 /*!
  * @public @memberof oxr_session
+ *
+ * Resolve the interaction profiles for the current roles and store them in
+ * the session action context, without touching the action bindings.
+ *
+ * The profiles are normally resolved as part of xrSyncActions, but a client
+ * is allowed to query the current interaction profile as soon as the action
+ * sets have been attached, which happens before the first sync. Resolving the
+ * profiles on demand makes such an early query return a usable profile
+ * instead of XR_NULL_PATH.
+ *
+ * @param log Logger.
+ * @param sess Session.
+ * @param[out] out_changed Set to true if any of the stored profiles changed.
+ *
+ * @return XrResult.
+ */
+XrResult
+oxr_action_refresh_interaction_profiles(struct oxr_logger *log, struct oxr_session *sess, bool *out_changed);
+
+/*!
+ * @public @memberof oxr_session
  */
 XrResult
 oxr_action_enumerate_bound_sources(struct oxr_logger *log,

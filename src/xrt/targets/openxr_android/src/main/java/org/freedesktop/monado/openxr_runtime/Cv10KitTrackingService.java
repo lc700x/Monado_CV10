@@ -658,8 +658,11 @@ public final class Cv10KitTrackingService extends Service {
         if (out.length >= 17) {
             out[10] = Math.max(0, Math.min(1, input.data.trigger / 100));
             out[11] = Math.max(0, Math.min(1, input.data.grip / 100));
+            // Vendor stick: X is right-positive, Y is stored with the screen convention
+            // (1 - raw, down-positive), so publish it as OpenXR/Oculus Touch expect:
+            // +1 right, +1 up.
             float x = 2 * input.data.stickX - 1;
-            float y = 2 * input.data.stickY - 1;
+            float y = 1 - 2 * input.data.stickY;
             float radius = (float) Math.hypot(x, y);
             float weight =
                     radius <= STICK_DEADZONE

@@ -415,7 +415,11 @@ public final class Cv10ControllerRoles {
         if (legacy.contains(LEGACY_ROUTE_KEY)) {
             // The kit page route wins: it also decided the controller mode.
             int route = legacy.getInt(LEGACY_ROUTE_KEY, ROUTE_HAND_6DOF);
-            head = headForRoute(route);
+            // The old build wrote ROUTE_PURE_3DOF back whenever the head was on
+            // the 3DoF fallback, so folding that route into the head switch
+            // turned a temporary fallback into a permanent one. Keep the head on
+            // its 6DoF default and only take the controller mode from the route.
+            head = true;
             hand = handForRoute(route);
         } else if (prefs.contains(LEGACY_NO_CONTROLLERS_KEY)) {
             // No kit page route yet: the old opt-in flag was the only signal.

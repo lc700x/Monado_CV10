@@ -2,11 +2,12 @@ param(
     [Parameter(Mandatory)][string]$OutputDir,
     [switch]$UnifiedPreview,
     [ValidateSet('arm64-v8a','armeabi-v7a')][string]$PreviewAbi,
-    [switch]$NoEmbeddedModels
+    [switch]$NoEmbeddedModels,
+    [switch]$NoOfficialHandSdk
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$version = '0.1.4-rc.19'
+$version = '0.1.4-rc.20'
 if ($PreviewAbi -and !$UnifiedPreview) { throw 'PreviewAbi requires UnifiedPreview' }
 
 # The interaction render models ship inside the runtime so that 3D Home can draw
@@ -27,14 +28,39 @@ if (!$NoEmbeddedModels) {
     )
 }
 
+# The official Huawei optical hand tracker needs the OEM HiAI runtime, the OEM
+# hand module and the SNPE model. Without them the runtime reports the
+# controller as 3DoF, so the release build ships them inside the APK and the
+# runtime unpacks them on first use. The assets live outside the repository;
+# point the build at a directory holding "cv10-kit-sdk/<asset>" files and at an
+# SNPE SDK root with include/SNPE and lib/aarch64-android.
+$handSdkArguments = @()
+if (!$NoOfficialHandSdk) {
+    $research = Join-Path (Split-Path $root -Parent) '.research'
+    $kitSdkAssets = Join-Path $research 'kit-sdk-assets'
+    $snpeSdk = Join-Path $research 'qairt_native/qairt/2.26.2.240911'
+    if (!(Test-Path -LiteralPath (Join-Path $kitSdkAssets 'cv10-kit-sdk') -PathType Container)) {
+        throw "Official hand SDK assets missing: $kitSdkAssets"
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $snpeSdk 'include/SNPE') -PathType Container)) {
+        throw "SNPE SDK missing: $snpeSdk"
+    }
+    $handSdkArguments = @(
+        "-Pcv10KitSdkAssets=$kitSdkAssets",
+        "-Pcv10SnpeSdk=$snpeSdk"
+    )
+}
+
 $builds = if ($UnifiedPreview) {
-    $arguments = @('-Pcv10LauncherPreview=true') + $modelArguments
+    $arguments = @('-Pcv10LauncherPreview=true') + $modelArguments + $handSdkArguments
     if ($PreviewAbi) { $arguments += "-Pcv10Abi=$PreviewAbi" }
     $suffix = if ($PreviewAbi) { "-$PreviewAbi" } else { "-universal" }
     @{ Name = "Monado-CV10-$version$suffix.apk"; Arguments = $arguments }
 } else {
     foreach ($abi in 'arm64-v8a', 'armeabi-v7a') {
-        @{ Name = "Monado-CV10-$version-$abi.apk"; Arguments = @("-Pcv10Abi=$abi") + $modelArguments }
+        # The official HiAI hand tracker is arm64-only, so only that APK carries it.
+        $abiHandSdk = if ($abi -eq 'arm64-v8a') { $handSdkArguments } else { @() }
+        @{ Name = "Monado-CV10-$version-$abi.apk"; Arguments = @("-Pcv10Abi=$abi") + $modelArguments + $abiHandSdk }
     }
 }
 $bt = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'

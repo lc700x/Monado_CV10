@@ -44,16 +44,35 @@ final class Cv10KitHands implements AutoCloseable {
 
     static File directory(Context context) { return new File(context.getFilesDir(), "cv10-6dof-hand-sdk"); }
 
+    /**
+     * Whether the official optical hand tracker can run.
+     *
+     * <p>The tracker needs the OEM HiAI runtime, the OEM hand module and the SNPE model. The
+     * release build ships them inside the APK, so a fresh install is ready without importing
+     * anything by hand. This check only reads: the files are verified and unpacked into the
+     * app-private directory when the tracker is actually opened.
+     */
     static boolean configured(Context context) {
         if (context == null || !new File(context.getApplicationInfo().nativeLibraryDir, "libhiai.so").isFile()) return false;
-        try {
-            require(context, CONFIG, CONFIG_HASH);
-            for (String[] asset : ASSETS) require(context, asset[0], asset[1]);
-            require(context, SNPE_MODEL, SNPE_MODEL_HASH);
+        return present(context, CONFIG) && present(context, SNPE_MODEL) && allPresent(context);
+    }
+
+    /** Whether one required file is already unpacked or is bundled inside the APK. */
+    private static boolean present(Context context, String name) {
+        File stored = new File(directory(context), name);
+        if (stored.isFile()) return true;
+        try (InputStream asset = Cv10KitAssets.open(context, name)) {
             return true;
-        } catch (IOException failure) {
+        } catch (IOException missing) {
             return false;
         }
+    }
+
+    private static boolean allPresent(Context context) {
+        for (String[] asset : ASSETS) {
+            if (!present(context, asset[0])) return false;
+        }
+        return true;
     }
 
     static void importSdk(Context context, Uri source) throws IOException {

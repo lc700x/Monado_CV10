@@ -143,12 +143,14 @@ public final class Cv10KitActivity extends Activity {
                     content,
                     "停止当前定位",
                     () -> stopService(new Intent(this, Cv10KitTrackingService.class)));
+            addButton(content, "恢复官方 6DoF · 头部与双手柄光学追踪", this::restoreOfficialSixDof);
             addOutput(content)
                     .setText(
                             "三种模式：官方头部 6DoF + 手柄 6DoF；官方头部 6DoF + 手柄 3DoF 模拟手臂；纯 3DoF（头部与手柄均为"
                                 + " IMU，不启动 SLAM，也不处理摄像头画面）。\n"
                                 + "这三个选项与「OpenXR 手柄映射」对话框里的 6DoF 开关是同一组设置，选中哪一项都会同步写回那里，两处不会冲突。\n"
-                                + "切换前请退出 VR 应用并停止当前定位。");
+                                + "切换前请退出 VR 应用并停止当前定位。\n"
+                                + "「恢复官方 6DoF」把头部与双手柄都切回官方光学追踪，用于升级后头部 6DoF 停在纯 3DoF 的情况。");
             trackingStatus = addOutput(content);
             kitStatusLine = addOutput(content);
             kitRefresh =
@@ -266,7 +268,34 @@ public final class Cv10KitActivity extends Activity {
             state += Cv10KitTrackingService.busy() ? " \u00b7 Tracking" : " \u00b7 Stopped";
         } catch (Throwable ignored) {
         }
+        // Echo the merged switches so the page always shows which route the
+        // runtime is actually using, even when the route was changed from the
+        // launcher dialog.
+        boolean head = Cv10ControllerRoles.headSixDofEnabled(this);
+        boolean hand = Cv10ControllerRoles.kitHandSixDofEnabled(this);
+        state +=
+                "\n头部 6DoF："
+                        + (head ? "开（官方 SLAM）" : "关（USB-IMU 3DoF）")
+                        + " · 双手柄 6DoF："
+                        + (hand ? "开（官方光学）" : "关（3DoF 模拟手臂）")
+                        + "\n原厂手柄模块："
+                        + (Cv10KitHands.configured(this) ? "已就绪" : "缺失，手柄只能 3DoF");
         return state;
+    }
+
+    /**
+     * Put the merged switches back on the official optical route. Upgrading from a build that
+     * stored a pure 3DoF route left the head on the IMU fallback, and the kit page is the one place
+     * that can put both the head and the controllers back on the official path.
+     */
+    private void restoreOfficialSixDof() {
+        Cv10ControllerRoles.setTrackingRoute(this, Cv10ControllerRoles.ROUTE_HAND_6DOF);
+        if (!Cv10KitHands.configured(this)) {
+            hidStatus.setText(
+                    "已切回官方 6DoF，但原厂手柄追踪模块缺失：手柄暂时只能以 3DoF 运行。" + "请「导入原厂 6DoF 手柄模块」后重新启动定位。");
+            return;
+        }
+        hidStatus.setText("已切回官方 6DoF：头部 SLAM 与双手柄光学追踪。请退出 VR 应用后重新启动定位。");
     }
 
     private void requestHid(HidAction operation) {
@@ -286,9 +315,13 @@ public final class Cv10KitActivity extends Activity {
             hidStatus.setText("Import the original Huawei SLAM module first.");
             return;
         }
-        if ((operation == HidAction.OPENXR || operation == HidAction.OPENXR_KIT)
-                && !Cv10KitHands.configured(this)) {
-            hidStatus.setText("Import the official Huawei HandSDK before starting controllers.");
+        if (operation == HidAction.OPENXR_KIT && !Cv10KitHands.configured(this)) {
+            // The official 6DoF controllers need the OEM hand tracker. Running
+            // them as plain 3DoF controllers would silently drop the optical
+            // tracking the user asked for, so refuse the route instead.
+            hidStatus.setText(
+                    "官方双手柄 6DoF 需要原厂手柄追踪模块（libVR6Dof.so 与 SNPE 模型）。"
+                            + "请先「导入原厂 6DoF 手柄模块」，或改选「头部 6DoF + 双手柄 3DoF 模拟手臂」。");
             return;
         }
         if (operation == HidAction.HEAD_SLAM

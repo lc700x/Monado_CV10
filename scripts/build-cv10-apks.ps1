@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$version = '0.1.4-rc.21'
+$version = '0.1.4-rc.22'
 if ($PreviewAbi -and !$UnifiedPreview) { throw 'PreviewAbi requires UnifiedPreview' }
 
 # The interaction render models ship inside the runtime so that 3D Home can draw

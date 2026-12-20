@@ -22,6 +22,10 @@ final class HomeGesture {
                 fired[hand] = true;
                 Cv10ControllerLauncherInput.requestViewRecenterNow();
                 Cv10KitTrackingService.recenterPointers();
+                // Mirror the CF20 Home path: also recenter the simulated phone
+                // controller so every hand agrees on the new forward direction.
+                // This only notifies the phone service; Kit 6DoF tracking is untouched.
+                Cv10PhoneControllerService.requestSharedRecenter();
             }
             return false;
         }

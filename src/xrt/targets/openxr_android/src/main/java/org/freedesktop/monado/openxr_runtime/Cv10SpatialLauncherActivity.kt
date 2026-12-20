@@ -534,10 +534,19 @@ class Cv10SpatialLauncherActivity : Activity(), Cv10PhonePadSurface {
                 indicatorHeight,
                 alpha,
             )
+            // Numeric percentage beside the gauge. Unknown (-1) shows "--".
+            label(
+                if (level < 0) "--" else "$level%",
+                left + iconWidth + 16f,
+                centerY,
+                40f,
+                19f,
+                MUTED,
+            )
             if (charging) {
                 drawStatusDrawable(
                     R.drawable.ic_cv10_statusbar_charging,
-                    left + iconWidth + 18f,
+                    left + iconWidth + 58f,
                     centerY,
                     12f,
                     17f,

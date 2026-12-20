@@ -224,15 +224,10 @@ class Cv10PhoneControllerService @Inject constructor(@ApplicationContext private
         sharedCenterTime = System.nanoTime()
     }
 
-    /** First sample after activation: keep the phone's current direction instead of snapping forward. */
+    /** First sample after activation: align the laser to the view forward, same as a Home recenter. */
     @Synchronized private fun alignInitial() {
-        val head = Cv10SimulationSettings.head
-        if (head != null && System.nanoTime() - head.ns in 0..500_000_000L && head.hasHeading()) {
-            heading = head.yaw()
-        }
-        orientation.alignInitial()
-        Log.i("Cv10PhoneController", "Initial laser aligned to phone direction heading=" + heading)
-        if (orientation.hasSample) publish()
+        center()
+        Log.i("Cv10PhoneController", "Initial laser aligned forward heading=" + heading)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

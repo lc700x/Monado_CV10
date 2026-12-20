@@ -20,7 +20,8 @@
     <string name="cv10_hand_phone">Phone</string>
     <string name="cv10_hand_cf20">CF20</string>
     <string name="cv10_hand_kit">Huawei 6DoF kit</string>
-    <string name="cv10_sixdof_no_controllers">6DoF tracking without controllers</string>
+    <string name="cv10_head_6dof">6DoF head tracking (kit SLAM)</string>
+<string name="cv10_kit_hand_6dof">Kit controllers report 6DoF (off: 3DoF simulated arm)</string>
     <string name="cv10_runtime_log_start">Record runtime log</string>
     <string name="cv10_runtime_log_stop">Stop runtime log</string>
     <string name="cv10_runtime_log_started">Recording runtime log to\n%1$s</string>
@@ -29,14 +30,14 @@
     <string name="cv10_screenshot">Screenshot headset</string>
     <string name="cv10_runtime_log_share_failed">No app available to share the log</string>
     <string name="cv10_runtime_log_share_selected">Share selected</string>
-    <string name="cv10_phone_start">Phone control for OpenXR apps</string>
+    <string name="cv10_hand_mapping">OpenXR controller mapping</string>
     <string name="cv10_phone_active">OpenXR phone controller is on</string>
     <string name="cv10_phone_stop">Stop phone controller</string>
     <string name="cv10_phone_select">Select</string>
     <string name="cv10_phone_recenter">Center aim</string>
     <string name="cv10_phone_unavailable">Phone control needs overlay permission and a rotation sensor.</string>
     <string name="cv10_app_launcher_title">Apps</string>
-    <string name="cv10_controller_title">CV10 Bluetooth controller</string>
+    <string name="cv10_controller_title">CF20 Bluetooth controller</string>
     <string name="cv10_ipd_title">OpenXR rendering IPD</string>
     <string name="cv10_ipd_value">%1$d mm</string>
     <string name="cv10_ipd_description">Sets the distance between the two virtual eyes reported to OpenXR. To correct where the image lands in the lenses, use Software eye-point calibration.</string>

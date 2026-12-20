@@ -2,6 +2,8 @@
 package org.freedesktop.monado.auxiliary;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -85,5 +87,32 @@ public class Cv10ControllerRolesTest {
         int[] devices = resolve(Cv10ControllerRoles.DEVICE_KIT, AUTO, false);
         assertEquals(Cv10ControllerRoles.DEVICE_KIT, devices[0]);
         assertEquals(CF20, devices[1]);
+    }
+
+    /** The two merged switches map to the three kit page routes. */
+    @Test
+    public void mergedSwitchesMapToRoutes() {
+        assertEquals(Cv10ControllerRoles.ROUTE_HAND_6DOF,
+                Cv10ControllerRoles.routeFor(true, true));
+        assertEquals(Cv10ControllerRoles.ROUTE_HAND_3DOF,
+                Cv10ControllerRoles.routeFor(true, false));
+        assertEquals(Cv10ControllerRoles.ROUTE_PURE_3DOF,
+                Cv10ControllerRoles.routeFor(false, false));
+    }
+
+    /** The head switch alone decides whether the kit SLAM drives the head. */
+    @Test
+    public void headSwitchAlonePicksThePure3dofRoute() {
+        assertTrue(Cv10ControllerRoles.headForRoute(Cv10ControllerRoles.ROUTE_HAND_6DOF));
+        assertTrue(Cv10ControllerRoles.headForRoute(Cv10ControllerRoles.ROUTE_HAND_3DOF));
+        assertFalse(Cv10ControllerRoles.headForRoute(Cv10ControllerRoles.ROUTE_PURE_3DOF));
+    }
+
+    /** Only the official 6DoF route reports the kit controllers as 6DoF devices. */
+    @Test
+    public void handSwitchPicksTheControllerMode() {
+        assertTrue(Cv10ControllerRoles.handForRoute(Cv10ControllerRoles.ROUTE_HAND_6DOF));
+        assertFalse(Cv10ControllerRoles.handForRoute(Cv10ControllerRoles.ROUTE_HAND_3DOF));
+        assertFalse(Cv10ControllerRoles.handForRoute(Cv10ControllerRoles.ROUTE_PURE_3DOF));
     }
 }

@@ -88,7 +88,7 @@
     <string name="desk_rate_applying">正在启用高刷…</string>
     <string name="desk_shhelp">安装 Shizuku 13 或更高版本，通过无线调试启动服务，并授权 Monado CV10。</string>
     <string name="desk_sample">获取测试样例</string>
-    <string name="desk_manage">手机手柄与左右手</string>
+    <string name="desk_manage">手机手柄与映射</string>
     <string name="desk_kit">Huawei 6DoF 套件</string>
     <string name="desk_kit_usb_allow">允许访问6DoF Kit</string>
     <string name="desk_kit_usbhelp">请允许访问 6DoF Gaming Kit Par-CG012，以便头显相机与双手柄进行 6DoF 定位。</string>

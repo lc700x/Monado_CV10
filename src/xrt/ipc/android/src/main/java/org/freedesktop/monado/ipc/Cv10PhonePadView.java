@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSL-1.0
 package org.freedesktop.monado.ipc;
 
+import static org.freedesktop.monado.ipc.Cv10PhonePadLayout.*;
+
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Rect;
@@ -17,39 +19,62 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import java.util.Arrays;
-import static org.freedesktop.monado.ipc.Cv10PhonePadLayout.*;
 
 final class Cv10PhonePadView extends FrameLayout {
     interface Input {
         void button(int bit, boolean down);
+
         void touch(boolean active, float x, float y, boolean edge);
+
         void recenter();
+
         void screenshot();
+
         void volume(float fraction);
+
         void suspend(boolean suspended);
+
         default void gamepad(int mode, int[] state) {}
-        default boolean paired() { return false; }
-        default int recordingLabel() { return 0; }
+
+        default boolean paired() {
+            return false;
+        }
+
+        default int recordingLabel() {
+            return 0;
+        }
+
         default void toggleRecording() {}
+
         /** Realtime swap of the phone controller between the left and right hands. */
         default void swapHands() {}
-        /** Long-press switch menu: move the phone hand or turn it off
-         *  ({@code Cv10ControllerRoles.PHONE_OFF/LEFT/RIGHT}). */
+
+        /**
+         * Long-press switch menu: move the phone hand or turn it off ({@code
+         * Cv10ControllerRoles.PHONE_OFF/LEFT/RIGHT}).
+         */
         default void switchPhone(int hand) {}
-        default boolean canSwitchPhone() { return false; }
-        default int currentPhoneHand() { return org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT; }
-        /** 6DoF head tracking without assigned controllers (long-press toggle). */
-        default boolean canSixDofToggle() { return false; }
-        /** Both hands pinned to explicit non-kit devices (the only case the
-         *  6DoF toggle can actually affect head tracking). */
-        default boolean kitControllersExcluded() { return false; }
-        default boolean sixDofWithoutControllers() { return false; }
-        default void setSixDofWithoutControllers(boolean value) {}
+
+        default boolean canSwitchPhone() {
+            return false;
+        }
+
+        default int currentPhoneHand() {
+            return org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT;
+        }
+
         /** Dim the hosting window to black until touched again (overlay only). */
-        default boolean canScreenOff() { return false; }
+        default boolean canScreenOff() {
+            return false;
+        }
+
         default void setScreenOff(boolean off) {}
+
         /** Return to the Android launcher and leave the active XR application. */
-        default boolean canExitApp() { return false; }
+        default boolean canExitApp() {
+            return false;
+        }
+
         default void exitApp() {}
     }
 
@@ -61,14 +86,23 @@ final class Cv10PhonePadView extends FrameLayout {
     private final Input input;
     private Button phoneLeftButton, phoneRightButton;
     private boolean padGestureHeld, padButtonHeld, suspended;
-    /** False when the phone is assigned to neither hand (other mappings
-     *  exist, e.g. 6DoF kit): pad controls hidden. */
+
+    /**
+     * False when the phone is assigned to neither hand (other mappings exist, e.g. 6DoF kit): pad
+     * controls hidden.
+     */
     private boolean phoneAvailable = true;
+
     private boolean screenOff;
     private final GestureDetector reopen;
 
-    private int dp(int value) { return Cv10PhonePadSkin.dp(this, value); }
-    private String label(int id) { return resources.getString(id); }
+    private int dp(int value) {
+        return Cv10PhonePadSkin.dp(this, value);
+    }
+
+    private String label(int id) {
+        return resources.getString(id);
+    }
 
     private Button action(int title, int bit) {
         Button b = new Button(getContext());
@@ -79,21 +113,35 @@ final class Cv10PhonePadView extends FrameLayout {
         b.setPadding(dp(5), 0, dp(5), 0);
         b.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_SP);
         if (bit != 0) {
-            b.setOnTouchListener((v, event) -> {
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN: b.setPressed(true); setButton(bit, true); break;
-                    case MotionEvent.ACTION_UP: b.setPressed(false); setButton(bit, false); b.performClick(); break;
-                    case MotionEvent.ACTION_CANCEL: b.setPressed(false); setButton(bit, false); break;
-                    default: break;
-                }
-                return true;
-            });
-            b.setOnClickListener(v -> {
-                // Accessibility or keyboard activation has no MotionEvent.
-                if (b.isAccessibilityFocused() || !b.isInTouchMode()) {
-                    input.button(bit, true); input.button(bit, false);
-                }
-            });
+            b.setOnTouchListener(
+                    (v, event) -> {
+                        switch (event.getActionMasked()) {
+                            case MotionEvent.ACTION_DOWN:
+                                b.setPressed(true);
+                                setButton(bit, true);
+                                break;
+                            case MotionEvent.ACTION_UP:
+                                b.setPressed(false);
+                                setButton(bit, false);
+                                b.performClick();
+                                break;
+                            case MotionEvent.ACTION_CANCEL:
+                                b.setPressed(false);
+                                setButton(bit, false);
+                                break;
+                            default:
+                                break;
+                        }
+                        return true;
+                    });
+            b.setOnClickListener(
+                    v -> {
+                        // Accessibility or keyboard activation has no MotionEvent.
+                        if (b.isAccessibilityFocused() || !b.isInTouchMode()) {
+                            input.button(bit, true);
+                            input.button(bit, false);
+                        }
+                    });
         }
         return b;
     }
@@ -113,79 +161,120 @@ final class Cv10PhonePadView extends FrameLayout {
         super(context);
         this.input = input;
         this.resources = resources;
-        reopen = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onDown(MotionEvent event) { return true; }
-            @Override public boolean onDoubleTap(MotionEvent event) {
-                if (Math.abs(event.getX() - sheet.getWidth() / 2f) < sheet.getWidth() / 4f &&
-                        Math.abs(event.getY() - sheet.getHeight() / 2f) < sheet.getHeight() / 4f) wakeOrMenu();
-                return true;
-            }
-            @Override public void onLongPress(MotionEvent event) { showSwitchMenu(); }
-        });
+        reopen =
+                new GestureDetector(
+                        context,
+                        new GestureDetector.SimpleOnGestureListener() {
+                            @Override
+                            public boolean onDown(MotionEvent event) {
+                                return true;
+                            }
+
+                            @Override
+                            public boolean onDoubleTap(MotionEvent event) {
+                                if (Math.abs(event.getX() - sheet.getWidth() / 2f)
+                                                < sheet.getWidth() / 4f
+                                        && Math.abs(event.getY() - sheet.getHeight() / 2f)
+                                                < sheet.getHeight() / 4f) wakeOrMenu();
+                                return true;
+                            }
+
+                            @Override
+                            public void onLongPress(MotionEvent event) {
+                                showSwitchMenu();
+                            }
+                        });
         setBackgroundColor(Cv10PhonePadSkin.BACKGROUND);
         setClickable(true);
         setElevation(dp(24));
-        if (Build.VERSION.SDK_INT >= 35) setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+        if (Build.VERSION.SDK_INT >= 35)
+            setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
         TextView title = new TextView(context);
         title.setText(label(R.string.cv10_pad_title));
-        title.setTextColor(Cv10PhonePadSkin.TEXT); title.setGravity(Gravity.CENTER); title.setTextSize(27);
+        title.setTextColor(Cv10PhonePadSkin.TEXT);
+        title.setGravity(Gravity.CENTER);
+        title.setTextSize(27);
         TextView hint = new TextView(context);
         hint.setText(label(R.string.cv10_pad_hint));
-        hint.setTextColor(Cv10PhonePadSkin.HINT); hint.setGravity(Gravity.CENTER); hint.setTextSize(15);
-        Cv10PhoneTouchpad select = new Cv10PhoneTouchpad(context, label(R.string.cv10_pad_accessibility),
-                .32f, 0, true, (active, x, y, clicked, transition) -> {
-                    if (active) input.touch(true, x, y, transition);
-                    if (padGestureHeld != clicked) {
-                        padGestureHeld = clicked;
-                        input.button(ICv10PhonePad.PAD_CLICK, padGestureHeld || padButtonHeld);
+        hint.setTextColor(Cv10PhonePadSkin.HINT);
+        hint.setGravity(Gravity.CENTER);
+        hint.setTextSize(15);
+        Cv10PhoneTouchpad select =
+                new Cv10PhoneTouchpad(
+                        context,
+                        label(R.string.cv10_pad_accessibility),
+                        .32f,
+                        0,
+                        true,
+                        (active, x, y, clicked, transition) -> {
+                            if (active) input.touch(true, x, y, transition);
+                            if (padGestureHeld != clicked) {
+                                padGestureHeld = clicked;
+                                input.button(
+                                        ICv10PhonePad.PAD_CLICK, padGestureHeld || padButtonHeld);
+                            }
+                            if (!active) input.touch(false, x, y, transition);
+                        });
+        select.setOnClickListener(
+                v -> {
+                    if (!padGestureHeld && !padButtonHeld) {
+                        input.button(ICv10PhonePad.PAD_CLICK, true);
+                        input.button(ICv10PhonePad.PAD_CLICK, false);
                     }
-                    if (!active) input.touch(false, x, y, transition);
                 });
-        select.setOnClickListener(v -> {
-            if (!padGestureHeld && !padButtonHeld) {
-                input.button(ICv10PhonePad.PAD_CLICK, true);
-                input.button(ICv10PhonePad.PAD_CLICK, false);
-            }
-        });
         View[] controls = new View[CONTROL_COUNT];
         controls[JOYSTICK] = select;
         controls[CENTER] = new View(context);
         controls[HIDE] = new View(context);
-        controls[VOLUME] = new Cv10PhonePadDock(context, label(R.string.cv10_pad_volume_gestures),
-                label(R.string.pad_hold), input, this::showMenu);
+        controls[VOLUME] =
+                new Cv10PhonePadDock(
+                        context,
+                        label(R.string.cv10_pad_volume_gestures),
+                        label(R.string.pad_hold),
+                        input,
+                        this::showMenu);
         for (int control : OPTIONAL) {
-            controls[control] = action(Cv10PhonePadLayout.label(control), Cv10PhonePadLayout.action(control));
+            controls[control] =
+                    action(Cv10PhonePadLayout.label(control), Cv10PhonePadLayout.action(control));
         }
         controls[SCREENSHOT].setOnClickListener(v -> input.screenshot());
         face = new Face(context, layout, title, hint, controls);
         addView(face);
-        setOnTouchListener((v, event) -> {
-            if (screenOff && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                setScreenOff(false);
-                return true;
-            }
-            return false;
-        });
-        xbox = new Cv10XboxFace(context, resources, state -> {
-            if (mode != 0 && !menuOpen && !suspended) input.gamepad(mode, state);
-        }, this::showMenu);
+        setOnTouchListener(
+                (v, event) -> {
+                    if (screenOff && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        setScreenOff(false);
+                        return true;
+                    }
+                    return false;
+                });
+        xbox =
+                new Cv10XboxFace(
+                        context,
+                        resources,
+                        state -> {
+                            if (mode != 0 && !menuOpen && !suspended) input.gamepad(mode, state);
+                        },
+                        this::showMenu);
         addView(xbox);
         sheet = new android.widget.LinearLayout(context);
         sheet.setOrientation(android.widget.LinearLayout.VERTICAL);
         sheet.setGravity(Gravity.CENTER);
-        sheet.setPadding(dp(16),dp(8),dp(16),dp(8));
+        sheet.setPadding(dp(16), dp(8), dp(16), dp(8));
         sheet.setBackgroundColor(Cv10PhonePadSkin.BACKGROUND);
         addView(sheet);
-        xbox.setVisibility(GONE); sheet.setVisibility(GONE);
+        xbox.setVisibility(GONE);
+        sheet.setVisibility(GONE);
     }
 
     private void menuTopSpacing() {
         // Keep menu controls clear of the phone camera and status area.
-        sheet.addView(new View(getContext()), new android.widget.LinearLayout.LayoutParams(-1, dp(64)));
+        sheet.addView(
+                new View(getContext()), new android.widget.LinearLayout.LayoutParams(-1, dp(64)));
     }
 
-    private void recordingAndScreenshotButtons(int recording, Runnable recordingAction,
-                                                Runnable screenshotAction) {
+    private void recordingAndScreenshotButtons(
+            int recording, Runnable recordingAction, Runnable screenshotAction) {
         if (recording == 0) {
             menuButton(R.string.pad_capture, screenshotAction);
             return;
@@ -198,27 +287,50 @@ final class Cv10PhonePadView extends FrameLayout {
     private void addPhoneHandRow(boolean includeOff, boolean wakeFirst) {
         if (!input.canSwitchPhone()) return;
         android.widget.LinearLayout row = menuRow();
-        phoneLeftButton = rowButton(row, R.string.pad_phone_left,
-                input.currentPhoneHand() == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_LEFT,
-                () -> { if (wakeFirst) wakeToMenu(); switchPhoneAndClose(
-                        org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_LEFT); });
-        phoneRightButton = rowButton(row, R.string.pad_phone_right,
-                input.currentPhoneHand() == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT,
-                () -> { if (wakeFirst) wakeToMenu(); switchPhoneAndClose(
-                        org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT); });
+        phoneLeftButton =
+                rowButton(
+                        row,
+                        R.string.pad_phone_left,
+                        input.currentPhoneHand()
+                                == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_LEFT,
+                        () -> {
+                            if (wakeFirst) wakeToMenu();
+                            switchPhoneAndClose(
+                                    org.freedesktop.monado.auxiliary.Cv10ControllerRoles
+                                            .PHONE_LEFT);
+                        });
+        phoneRightButton =
+                rowButton(
+                        row,
+                        R.string.pad_phone_right,
+                        input.currentPhoneHand()
+                                == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT,
+                        () -> {
+                            if (wakeFirst) wakeToMenu();
+                            switchPhoneAndClose(
+                                    org.freedesktop.monado.auxiliary.Cv10ControllerRoles
+                                            .PHONE_RIGHT);
+                        });
         if (includeOff) {
-            menuButton(R.string.pad_phone_off, () -> {
-                if (wakeFirst) wakeToMenu();
-                switchPhoneAndClose(org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_OFF);
-            });
+            menuButton(
+                    R.string.pad_phone_off,
+                    () -> {
+                        if (wakeFirst) wakeToMenu();
+                        switchPhoneAndClose(
+                                org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_OFF);
+                    });
         }
     }
 
     void refreshPhoneHand(int hand) {
-        if (phoneLeftButton != null) Cv10PhonePadSkin.styleSelectedOrNormal(phoneLeftButton,
-                hand == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_LEFT);
-        if (phoneRightButton != null) Cv10PhonePadSkin.styleSelectedOrNormal(phoneRightButton,
-                hand == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT);
+        if (phoneLeftButton != null)
+            Cv10PhonePadSkin.styleSelectedOrNormal(
+                    phoneLeftButton,
+                    hand == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_LEFT);
+        if (phoneRightButton != null)
+            Cv10PhonePadSkin.styleSelectedOrNormal(
+                    phoneRightButton,
+                    hand == org.freedesktop.monado.auxiliary.Cv10ControllerRoles.PHONE_RIGHT);
     }
 
     private void screenOffButton() {
@@ -254,7 +366,8 @@ final class Cv10PhonePadView extends FrameLayout {
 
     private Button menuButton(int label, Runnable action) {
         Button b = new Button(getContext());
-        b.setText(label(label)); b.setAllCaps(false);
+        b.setText(label(label));
+        b.setAllCaps(false);
         Cv10PhonePadSkin.style(b);
         b.setOnClickListener(v -> action.run());
         android.widget.LinearLayout.LayoutParams params =
@@ -274,26 +387,30 @@ final class Cv10PhonePadView extends FrameLayout {
         return row;
     }
 
-    private Button rowButton(android.widget.LinearLayout row, int label, boolean selected,
-                             Runnable action) {
+    private Button rowButton(
+            android.widget.LinearLayout row, int label, boolean selected, Runnable action) {
         Button b = new Button(getContext());
-        b.setText(label(label)); b.setAllCaps(false);
+        b.setText(label(label));
+        b.setAllCaps(false);
         Cv10PhonePadSkin.styleSelectedOrNormal(b, selected);
         b.setOnClickListener(v -> action.run());
         android.widget.LinearLayout.LayoutParams params =
                 new android.widget.LinearLayout.LayoutParams(0, -2, 1f);
-        params.leftMargin = dp(4); params.rightMargin = dp(4);
+        params.leftMargin = dp(4);
+        params.rightMargin = dp(4);
         row.addView(b, params);
         return b;
     }
 
     private void cancelControls() {
-        MotionEvent cancel = MotionEvent.obtain(0,0,MotionEvent.ACTION_CANCEL,0,0,0);
+        MotionEvent cancel = MotionEvent.obtain(0, 0, MotionEvent.ACTION_CANCEL, 0, 0, 0);
         if (mode == 0) {
             face.dispatchTouchEvent(cancel);
             face.stick.cancelTouch();
+        } else {
+            xbox.dispatchTouchEvent(cancel);
+            xbox.neutral();
         }
-        else { xbox.dispatchTouchEvent(cancel); xbox.neutral(); }
         cancel.recycle();
     }
 
@@ -309,13 +426,16 @@ final class Cv10PhonePadView extends FrameLayout {
             if (mode != 1) menuButton(R.string.pad_xbox, () -> selectMode(1));
             if (input.paired() && mode != 2) menuButton(R.string.pad_pc, () -> selectMode(2));
         }
-        recordingAndScreenshotButtons(input.recordingLabel(), () -> {
-            input.toggleRecording();
-            selectMode(mode);
-        }, () -> {
-            input.screenshot();
-            selectMode(mode);
-        });
+        recordingAndScreenshotButtons(
+                input.recordingLabel(),
+                () -> {
+                    input.toggleRecording();
+                    selectMode(mode);
+                },
+                () -> {
+                    input.screenshot();
+                    selectMode(mode);
+                });
         addPhoneHandRow(phoneAvailable, false);
         screenOffButton();
         exitAppButton();
@@ -342,8 +462,10 @@ final class Cv10PhonePadView extends FrameLayout {
         else input.suspend(false);
     }
 
-    /** Long-press menu while closed/off: switching control stays reachable
-     *  even though the pad buttons themselves are hidden. */
+    /**
+     * Long-press menu while closed/off: switching control stays reachable even though the pad
+     * buttons themselves are hidden.
+     */
     private void showSwitchMenu() {
         if (menuOpen) return;
         cancelControls();
@@ -355,19 +477,40 @@ final class Cv10PhonePadView extends FrameLayout {
         sheet.setContentDescription(null);
         menuTopSpacing();
         if (phoneAvailable) {
-            if (mode != 0) menuButton(R.string.pad_vr, () -> { wakeToMenu(); selectMode(0); });
-            if (mode != 1) menuButton(R.string.pad_xbox, () -> { wakeToMenu(); selectMode(1); });
-            if (input.paired() && mode != 2) menuButton(R.string.pad_pc, () -> { wakeToMenu(); selectMode(2); });
+            if (mode != 0)
+                menuButton(
+                        R.string.pad_vr,
+                        () -> {
+                            wakeToMenu();
+                            selectMode(0);
+                        });
+            if (mode != 1)
+                menuButton(
+                        R.string.pad_xbox,
+                        () -> {
+                            wakeToMenu();
+                            selectMode(1);
+                        });
+            if (input.paired() && mode != 2)
+                menuButton(
+                        R.string.pad_pc,
+                        () -> {
+                            wakeToMenu();
+                            selectMode(2);
+                        });
         }
-        recordingAndScreenshotButtons(input.recordingLabel(), () -> {
-            input.toggleRecording();
-            wakeToMenu();
-            selectMode(mode);
-        }, () -> {
-            wakeToMenu();
-            input.screenshot();
-            selectMode(mode);
-        });
+        recordingAndScreenshotButtons(
+                input.recordingLabel(),
+                () -> {
+                    input.toggleRecording();
+                    wakeToMenu();
+                    selectMode(mode);
+                },
+                () -> {
+                    wakeToMenu();
+                    input.screenshot();
+                    selectMode(mode);
+                });
         addPhoneHandRow(phoneAvailable, true);
         screenOffButton();
         exitAppButton();
@@ -388,7 +531,7 @@ final class Cv10PhonePadView extends FrameLayout {
 
     private void selectMode(int selected) {
         mode = selected;
-        input.gamepad(mode,new int[7]);
+        input.gamepad(mode, new int[7]);
         menuOpen = false;
         updateFace();
     }
@@ -409,9 +552,11 @@ final class Cv10PhonePadView extends FrameLayout {
         updateFace();
     }
 
-    /** Sheet content for the suspended state; menus build their own. When
-     *  the phone is merely unassigned, the face stays up with only the
-     *  volume/long-press dock visible instead of this sheet. */
+    /**
+     * Sheet content for the suspended state; menus build their own. When the phone is merely
+     * unassigned, the face stays up with only the volume/long-press dock visible instead of this
+     * sheet.
+     */
     private void updateSheet() {
         if (menuOpen) return;
         sheet.removeAllViews();
@@ -420,23 +565,33 @@ final class Cv10PhonePadView extends FrameLayout {
             TextView hint = new TextView(getContext());
             hint.setText(label(R.string.pad_sleep) + "\n" + label(R.string.pad_wake));
             hint.setTextColor(Cv10PhonePadSkin.TEXT);
-            hint.setTextSize(20); hint.setGravity(Gravity.CENTER);
+            hint.setTextSize(20);
+            hint.setGravity(Gravity.CENTER);
             sheet.addView(hint);
             Button restore = menuButton(R.string.pad_restore_control, this::wakeOrMenu);
-            android.widget.LinearLayout.LayoutParams size = new android.widget.LinearLayout.LayoutParams(-2,-2);
+            android.widget.LinearLayout.LayoutParams size =
+                    new android.widget.LinearLayout.LayoutParams(-2, -2);
             size.topMargin = dp(16);
             restore.setLayoutParams(size);
             sheet.setContentDescription(label(R.string.pad_wake));
-            sheet.setOnTouchListener((v,event) -> reopen.onTouchEvent(event));
-            sheet.setOnClickListener(v -> { if (v.isAccessibilityFocused() || !v.isInTouchMode()) wakeOrMenu(); });
+            sheet.setOnTouchListener((v, event) -> reopen.onTouchEvent(event));
+            sheet.setOnClickListener(
+                    v -> {
+                        if (v.isAccessibilityFocused() || !v.isInTouchMode()) wakeOrMenu();
+                    });
         } else {
-            sheet.setContentDescription(null); sheet.setOnTouchListener(null); sheet.setOnClickListener(null);
+            sheet.setContentDescription(null);
+            sheet.setOnTouchListener(null);
+            sheet.setOnClickListener(null);
         }
     }
 
     private void updateFace() {
-        face.setVisibility(!screenOff && !menuOpen && !suspended && mode==0 ? VISIBLE : GONE);
-        xbox.setVisibility(phoneAvailable && !screenOff && !menuOpen && !suspended && mode!=0 ? VISIBLE : GONE);
+        face.setVisibility(!screenOff && !menuOpen && !suspended && mode == 0 ? VISIBLE : GONE);
+        xbox.setVisibility(
+                phoneAvailable && !screenOff && !menuOpen && !suspended && mode != 0
+                        ? VISIBLE
+                        : GONE);
         sheet.setVisibility(!screenOff && (menuOpen || suspended) ? VISIBLE : GONE);
         requestLayout();
     }
@@ -453,6 +608,7 @@ final class Cv10PhonePadView extends FrameLayout {
         face.updateVisibility();
         face.requestLayout();
     }
+
     void setControlLayout(Cv10PhonePadLayout layout) {
         if (Arrays.equals(face.layout.toWire(), layout.toWire())) return;
         MotionEvent cancel = MotionEvent.obtain(0, 0, MotionEvent.ACTION_CANCEL, 0, 0, 0);
@@ -461,13 +617,23 @@ final class Cv10PhonePadView extends FrameLayout {
         face.layout = layout;
         refreshLayout();
     }
-    Rect controlArea() { return new Rect(face.area); }
-    Rect controlBounds(int control) { return new Rect(face.bounds[control]); }
-    int minimumControlSize(int control) { return dp(control == Cv10PhonePadLayout.JOYSTICK ? 96 : 48); }
 
-    @Override protected void onMeasure(int wm, int hm) {
-        int w=MeasureSpec.getSize(wm), h=MeasureSpec.getSize(hm);
-        setMeasuredDimension(w,h);
+    Rect controlArea() {
+        return new Rect(face.area);
+    }
+
+    Rect controlBounds(int control) {
+        return new Rect(face.bounds[control]);
+    }
+
+    int minimumControlSize(int control) {
+        return dp(control == Cv10PhonePadLayout.JOYSTICK ? 96 : 48);
+    }
+
+    @Override
+    protected void onMeasure(int wm, int hm) {
+        int w = MeasureSpec.getSize(wm), h = MeasureSpec.getSize(hm);
+        setMeasuredDimension(w, h);
         int portraitWidth = exact(Math.min(w, h));
         int portraitHeight = exact(Math.max(w, h));
         face.measure(portraitWidth, portraitHeight);
@@ -475,8 +641,10 @@ final class Cv10PhonePadView extends FrameLayout {
         if (menuOpen && mode != 0) sheet.measure(portraitHeight, portraitWidth);
         else sheet.measure(portraitWidth, portraitHeight);
     }
-    @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom) {
-        int w=right-left,h=bottom-top;
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        int w = right - left, h = bottom - top;
         int portrait = portraitRotation(w, h);
         int landscape = w < h ? 90 : 0;
         layoutControls(face, w, h, portrait);
@@ -499,7 +667,9 @@ final class Cv10PhonePadView extends FrameLayout {
         return width <= height ? 0 : rotation == Surface.ROTATION_270 ? 90 : -90;
     }
 
-    private static int exact(int size) { return MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY); }
+    private static int exact(int size) {
+        return MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY);
+    }
 
     private final class Face extends ViewGroup {
         private Cv10PhonePadLayout layout;
@@ -509,7 +679,12 @@ final class Cv10PhonePadView extends FrameLayout {
         private final Rect area = new Rect();
         private final Rect[] bounds = new Rect[Cv10PhonePadLayout.CONTROL_COUNT];
 
-        Face(Context context, Cv10PhonePadLayout layout, TextView title, TextView hint, View[] controls) {
+        Face(
+                Context context,
+                Cv10PhonePadLayout layout,
+                TextView title,
+                TextView hint,
+                View[] controls) {
             super(context);
             this.layout = layout;
             this.title = title;
@@ -527,7 +702,8 @@ final class Cv10PhonePadView extends FrameLayout {
             updateVisibility();
         }
 
-        @Override protected void onDraw(Canvas canvas) {
+        @Override
+        protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             stick.drawStick(canvas, stick.getLeft(), stick.getTop());
         }
@@ -539,7 +715,8 @@ final class Cv10PhonePadView extends FrameLayout {
             title.setVisibility(phoneAvailable ? VISIBLE : GONE);
             hint.setVisibility(phoneAvailable ? VISIBLE : GONE);
             for (int i = 0; i < controls.length; i++) {
-                controls[i].setVisibility(i == VOLUME || (phoneAvailable && layout.enabled(i)) ? VISIBLE : GONE);
+                controls[i].setVisibility(
+                        i == VOLUME || (phoneAvailable && layout.enabled(i)) ? VISIBLE : GONE);
             }
         }
 
@@ -550,16 +727,22 @@ final class Cv10PhonePadView extends FrameLayout {
                 WindowInsets insets = getRootWindowInsets();
                 if (insets != null) {
                     android.graphics.Insets gestures = insets.getMandatorySystemGestureInsets();
-                    int rotation = portraitRotation(Cv10PhonePadView.this.getMeasuredWidth(),
-                            Cv10PhonePadView.this.getMeasuredHeight());
-                    int edge = rotation == 0 ? gestures.bottom : rotation == 90 ? gestures.left : gestures.right;
+                    int rotation =
+                            portraitRotation(
+                                    Cv10PhonePadView.this.getMeasuredWidth(),
+                                    Cv10PhonePadView.this.getMeasuredHeight());
+                    int edge =
+                            rotation == 0
+                                    ? gestures.bottom
+                                    : rotation == 90 ? gestures.left : gestures.right;
                     clearance = Math.max(clearance, edge + dp(24));
                 }
             }
             return clearance;
         }
 
-        @Override protected void onMeasure(int width, int height) {
+        @Override
+        protected void onMeasure(int width, int height) {
             int w = MeasureSpec.getSize(width), h = MeasureSpec.getSize(height);
             setMeasuredDimension(w, h);
             int inset = Math.min(dp(24), w / 2);
@@ -576,14 +759,41 @@ final class Cv10PhonePadView extends FrameLayout {
             int row = Math.min(dp(layout.buttonHeight()), available / 8);
             int volumeTop = bottom - row;
             int rowsTop = volumeTop - 3 * row;
-            int triggerHeight = triggerEnabled
-                    ? Math.min(dp(layout.triggerHeight()), Math.max(0, available / 3)) : 0;
+            int triggerHeight =
+                    triggerEnabled
+                            ? Math.min(dp(layout.triggerHeight()), Math.max(0, available / 3))
+                            : 0;
             int triggerTop = rowsTop - triggerHeight;
-            int[] grid = layout.right()
-                    ? new int[] {Cv10PhonePadLayout.X, Cv10PhonePadLayout.Y, B, A,
-                            GRIP_L, LATCH_L, LATCH_R, GRIP_R, MENU, HOME, STICK, SCREENSHOT}
-                    : new int[] {Cv10PhonePadLayout.X, Cv10PhonePadLayout.Y, A, B,
-                            GRIP_L, LATCH_L, GRIP_R, LATCH_R, STICK, MENU, HOME, SCREENSHOT};
+            int[] grid =
+                    layout.right()
+                            ? new int[] {
+                                Cv10PhonePadLayout.X,
+                                Cv10PhonePadLayout.Y,
+                                B,
+                                A,
+                                GRIP_L,
+                                LATCH_L,
+                                LATCH_R,
+                                GRIP_R,
+                                MENU,
+                                HOME,
+                                STICK,
+                                SCREENSHOT
+                            }
+                            : new int[] {
+                                Cv10PhonePadLayout.X,
+                                Cv10PhonePadLayout.Y,
+                                A,
+                                B,
+                                GRIP_L,
+                                LATCH_L,
+                                GRIP_R,
+                                LATCH_R,
+                                STICK,
+                                MENU,
+                                HOME,
+                                SCREENSHOT
+                            };
             for (Rect rect : bounds) rect.setEmpty();
             bounds[JOYSTICK].set(inset, top, w - inset, Math.max(top, triggerTop - dp(8)));
             bounds[TRIGGER].set(inset, triggerTop, w - inset, rowsTop);
@@ -603,7 +813,8 @@ final class Cv10PhonePadView extends FrameLayout {
             }
         }
 
-        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             int inset = Math.min(dp(24), getWidth() / 2);
             int hintTop = dp(32) + title.getMeasuredHeight();
             title.layout(inset, dp(32), getWidth() - inset, hintTop);

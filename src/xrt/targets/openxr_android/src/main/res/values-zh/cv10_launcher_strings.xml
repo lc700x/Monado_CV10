@@ -20,7 +20,8 @@
     <string name="cv10_hand_phone">手机</string>
     <string name="cv10_hand_cf20">CF20</string>
     <string name="cv10_hand_kit">Huawei 6DoF 套件</string>
-    <string name="cv10_sixdof_no_controllers">无手柄时也启用 6DoF 追踪</string>
+    <string name="cv10_head_6dof">头部 6DoF 追踪（套件 SLAM）</string>
+<string name="cv10_kit_hand_6dof">套件手柄报告 6DoF（关闭则用 3DoF 模拟手臂）</string>
     <string name="cv10_runtime_log_start">录制运行时日志</string>
     <string name="cv10_runtime_log_stop">停止录制日志</string>
     <string name="cv10_runtime_log_started">正在录制运行时日志到\n%1$s</string>
@@ -29,7 +30,7 @@
     <string name="cv10_screenshot">截取头显画面</string>
     <string name="cv10_runtime_log_share_failed">没有可用的应用来共享该日志</string>
     <string name="cv10_runtime_log_share_selected">共享所选日志</string>
-    <string name="cv10_phone_start">手机操控 OpenXR 应用</string>
+    <string name="cv10_hand_mapping">OpenXR 手柄映射</string>
     <string name="cv10_phone_active">已开启 OpenXR 手机手柄</string>
     <string name="cv10_phone_stop">停止手机手柄</string>
     <string name="cv10_phone_select">确认</string>
@@ -40,7 +41,7 @@
     <string name="cv10_ipd_description">只设置报告给 OpenXR 的左右虚拟眼位间距。镜片内的画面位置可在「软件眼点校准」调节。</string>
     <string name="cv10_ipd_reset">恢复默认</string>
     <string name="cv10_app_launcher_title">应用启动器</string>
-    <string name="cv10_controller_title">CV10 蓝牙手柄</string>
+    <string name="cv10_controller_title">CF20 蓝牙手柄</string>
     <string name="cv10_open_spatial_launcher">打开 3D 启动器</string>
     <string name="cv10_background_restricted">后台运行受限可能导致 3D 点选卡住。打开应用设置</string>
     <string name="cv10_app_settings_unavailable">请在 Android 设置中打开本应用的详情页。</string>

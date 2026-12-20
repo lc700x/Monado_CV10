@@ -219,8 +219,8 @@ android {
         minSdkVersion project.sharedMinSdk
         targetSdkVersion project.sharedTargetSdk
 
-        versionCode = 122
-        versionName = '0.1.4-rc.20'
+        versionCode = 123
+        versionName = '0.1.4-rc.21'
 
         println versionName
         println versionCode

@@ -418,9 +418,11 @@ public final class Cv10ControllerRoles {
             // The old build wrote ROUTE_PURE_3DOF back whenever the head was on
             // the 3DoF fallback, so folding that route into the head switch
             // turned a temporary fallback into a permanent one. Keep the head on
-            // its 6DoF default and only take the controller mode from the route.
+            // its 6DoF default. Only an explicit hand-3DoF route keeps the hands
+            // on the simulated arm; the automatically written pure-3DoF route
+            // says nothing about the controller mode.
             head = true;
-            hand = handForRoute(route);
+            hand = route != ROUTE_HAND_3DOF;
         } else if (prefs.contains(LEGACY_NO_CONTROLLERS_KEY)) {
             // No kit page route yet: the old opt-in flag was the only signal.
             // It only mattered while the kit controllers were excluded, so it

@@ -43,25 +43,56 @@ final class Cv10SimulationCalibration {
         }
     }
 
-    /** Align the CF20's independent horizontal reference with the HMD once per connection. */
+    /**
+     * Align the CF20's independent horizontal reference with the HMD.
+     *
+     * The offset always comes from the live head heading, so the first usable
+     * orientation already points at the direction the user is looking, exactly
+     * like the 3D launcher anchors its panel to the current head heading. Every
+     * recenter re-reads that heading. A stored calibration yaw only covers the
+     * short window where no head sample has arrived yet; it never replaces the
+     * live heading, because a stored bearing belongs to the head pose that was
+     * current when it was saved.
+     */
     static final class Heading {
-        private int connection = -1, handled;
-        private float saved = Float.NaN, offset = Float.NaN;
+        private int connection = -1;
+        private int handled = -1;
+        private float saved = Float.NaN;
+        private float offset = Float.NaN;
+        private boolean pending = true;
 
         float resolve(int link, int recenter, float savedYaw, Orientation head, long ns, Cv10ControllerReport hand) {
-            if (link != connection || Float.compare(saved, savedYaw) != 0) {
-                handled = link == connection ? recenter : 0;
+            if (link != connection) {
+                // New connection: read the head heading so the ray starts forward.
                 connection = link;
-                saved = offset = savedYaw;
+                saved = savedYaw;
+                offset = Float.NaN;
+                pending = true;
+            } else if (Float.compare(saved, savedYaw) != 0) {
+                // The stored calibration changed: read the head heading again.
+                saved = savedYaw;
+                offset = Float.NaN;
+                pending = true;
             }
-            if ((!Float.isNaN(offset) && handled == recenter) || !hand.orientationValid ||
-                    head == null || Math.abs(head.ns - ns) > MAX_GAP_NS || !head.hasHeading()) return offset;
-            Orientation raw = new Orientation(ns, hand.x, hand.y, hand.z, hand.w);
-            if (raw.hasHeading()) {
-                offset = (float) Math.IEEEremainder(head.yaw() - raw.yaw(), 2 * Math.PI);
+            if (handled != recenter) {
+                // A recenter re-reads the head heading, like the Home long press.
                 handled = recenter;
+                offset = Float.NaN;
+                pending = true;
             }
-            return offset;
+            if (!pending) return offset;
+            if (hand.orientationValid && head != null && Math.abs(head.ns - ns) <= MAX_GAP_NS &&
+                    head.hasHeading()) {
+                Orientation raw = new Orientation(ns, hand.x, hand.y, hand.z, hand.w);
+                if (raw.hasHeading()) {
+                    offset = (float) Math.IEEEremainder(head.yaw() - raw.yaw(), 2 * Math.PI);
+                    pending = false;
+                    return offset;
+                }
+            }
+            // No head heading yet: keep the stored calibration so the controller still
+            // works, and take the live heading as soon as one arrives.
+            return Float.isNaN(offset) ? savedYaw : offset;
         }
     }
 

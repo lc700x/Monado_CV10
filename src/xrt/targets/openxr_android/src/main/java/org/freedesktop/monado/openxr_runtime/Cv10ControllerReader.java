@@ -42,6 +42,7 @@ public final class Cv10ControllerReader {
     private long cf20HomePulseUntilNs;
     private int lastScreenshotButtons;
     private final Cv10Cf20Mapping mapping;
+    private float lastHeadingOffset = Float.NaN;
 
     private Cv10ControllerReader(Context context, String address) {
         this.context = context;
@@ -266,6 +267,13 @@ public final class Cv10ControllerReader {
         // Don't export an unrelated absolute bearing while waiting for the first usable pair of poses.
         if (Float.isNaN(yaw)) values[4] = 0f;
         values[8] = Float.isNaN(yaw) ? 0f : yaw;
+        if (Float.compare(yaw, lastHeadingOffset) != 0) {
+            // The heading is read from the live head pose, so the first usable
+            // orientation already points forward and a recenter re-reads it.
+            lastHeadingOffset = yaw;
+            Log.i("Cv10Controller", "CF20 heading offset=" + yaw + " link=" + linkGeneration +
+                    " home=" + homeGeneration + " head=" + (head == null ? "none" : head.yaw()));
+        }
         if (Log.isLoggable("Cv10HandPose", Log.DEBUG) && head != null && report.orientationValid &&
                 sample.arrivalNs - lastHeadingLog > 250_000_000L) {
             lastHeadingLog = sample.arrivalNs;

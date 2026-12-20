@@ -1570,8 +1570,9 @@ private:
 		const auto line = pointer.beam_end - pointer.beam_start;
 		const auto midpoint = (pointer.beam_end + pointer.beam_start) * 0.5f;
 		// The original 0.5 mm beam was barely visible through the CV10 optics.
-		// Keep its calibrated direction while widening the visible ray to 2 mm.
-		const auto half_width = unit(cross(line, eye - midpoint)) * 0.001f;
+		// The 2 mm ray still read as a hairline, so the visible ray is 4 mm wide.
+		// Keep its calibrated direction while widening it.
+		const auto half_width = unit(cross(line, eye - midpoint)) * 0.002f;
 		glUniform1f(pointer_selection_uniform, pointer.ring_selection);
 		glEnable(GL_BLEND);
 		glDepthMask(GL_FALSE);

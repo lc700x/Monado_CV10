@@ -129,7 +129,9 @@ pointer_geometry(const Aim &aim, const PanelHit &hit, float selection)
 		const auto start = aim.origin + aim.forward * start_distance;
 		const auto beam_end = aim.origin + aim.forward * std::min(distance, visible_beam_length);
 		const float selection_scale = 1.0f - 0.17f * selection;
-		const float ring_size = std::clamp(distance * 0.027f, 0.009f, 0.12f) * selection_scale;
+		// The cursor ring and its glow read as a small spot at panel distance,
+		// so the whole billboard is twice as large as the first launcher build.
+		const float ring_size = std::clamp(distance * 0.054f, 0.018f, 0.24f) * selection_scale;
 		return {start, beam_end, hit.point, right, up,
 		        ring_size, 1.0f, selection, true};
 	}

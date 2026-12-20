@@ -46,13 +46,87 @@ public final class Cv10ControllerRoles {
         long ns = cf20ReportNs;
         return ns > 0 && System.nanoTime() - ns <= CF20_TIMEOUT_NS;
     }
+    /**
+     * The hand the phone actually serves. An explicit choice wins; otherwise the
+     * resolved arrangement decides, so the phone never contradicts the hand the
+     * runtime assigns to it.
+     */
     public static boolean phoneIsRight(Context context) {
         int hand = storedHand(context);
         if (hand == HAND_RIGHT) return true;
         if (hand == HAND_LEFT) return false;
-        // Single controller: keep the arrangement's default hand.
-        int mode = mode(context);
-        return mode != AUTO && mode != PHONE_ONLY_LEFT;
+        int[] devices = resolveDevices(context);
+        if (devices[1] == DEVICE_PHONE) return true;
+        if (devices[0] == DEVICE_PHONE) return false;
+        return storedPhoneIsRight(context);
+    }
+
+    /**
+     * Resolve one automatic hand. The phone keeps the hand it was assigned and
+     * the CF20 takes the other one, so the CF20 follows the phone when the
+     * phone changes hands. A device pinned to the other hand is never handed
+     * out twice.
+     *
+     * @param right whether the hand being resolved is the right one
+     * @param phoneRight the hand the phone is assigned to
+     * @param phoneEnabled whether the phone takes part in the arrangement
+     * @param roleMode the arrangement mode (AUTO, PHONE_ONLY, ...)
+     * @param other the device pinned to the other hand
+     */
+    static int automaticHandFor(boolean right, boolean phoneRight, boolean phoneEnabled, int roleMode, int other) {
+        if (roleMode == PHONE_ONLY || roleMode == PHONE_ONLY_LEFT) {
+            return (right == phoneRight) ? DEVICE_PHONE : DEVICE_NONE;
+        }
+        if (!phoneEnabled) {
+            // The phone is off: the CF20 keeps its legacy side, opposite the
+            // phone's default hand, and the other hand stays empty.
+            if (other == DEVICE_CF20) return DEVICE_NONE;
+            return (right != phoneRight) ? DEVICE_CF20 : DEVICE_NONE;
+        }
+        if (right == phoneRight) {
+            // The phone wants this hand; the CF20 takes it when the other hand
+            // already owns the phone.
+            return other == DEVICE_PHONE ? DEVICE_CF20 : DEVICE_PHONE;
+        }
+        // The CF20 wants this hand; the phone takes over when the other hand
+        // already owns the CF20.
+        return other == DEVICE_CF20 ? DEVICE_PHONE : DEVICE_CF20;
+    }
+
+    /**
+     * The effective device per hand for a stored assignment. The stored pins
+     * win; an automatic hand follows the arrangement, so the phone keeps the
+     * hand it was assigned and the CF20 takes the other one.
+     */
+    static int[] resolveDevices(int roleMode, boolean phoneEnabled, boolean phoneRight, int storedLeft, int storedRight) {
+        int left = storedLeft == DEVICE_AUTO
+                ? automaticHandFor(false, phoneRight, phoneEnabled, roleMode, storedRight)
+                : storedLeft;
+        int right = storedRight == DEVICE_AUTO
+                ? automaticHandFor(true, phoneRight, phoneEnabled, roleMode, storedLeft)
+                : storedRight;
+        return new int[] {left, right};
+    }
+
+    private static int[] resolveDevices(Context context) {
+        return resolveDevices(mode(context), enabled(context), storedPhoneIsRight(context),
+                storedLeftDevice(context), storedRightDevice(context));
+    }
+
+    public static int leftDevice(Context context) {
+        return resolveDevices(context)[0];
+    }
+
+    public static int rightDevice(Context context) {
+        return resolveDevices(context)[1];
+    }
+
+    /** The hand the CF20 serves: opposite the phone when both are in the arrangement. */
+    public static boolean cf20IsRight(Context context) {
+        int[] devices = resolveDevices(context);
+        if (devices[1] == DEVICE_CF20) return true;
+        if (devices[0] == DEVICE_CF20) return false;
+        return true; /* The legacy default: the CF20 is the right hand. */
     }
     public static void save(Context context, boolean enabled, int mode) {
         if (mode < AUTO || mode > PHONE_ONLY_LEFT) throw new IllegalArgumentException("Invalid controller role");
@@ -83,25 +157,6 @@ public final class Cv10ControllerRoles {
         return prefs(context).getInt("right_device", DEVICE_AUTO);
     }
 
-    private static int legacyHandDevice(Context context, boolean right) {
-        int roleMode = mode(context);
-        boolean phoneHand = right == phoneIsRight(context);
-        if (roleMode == PHONE_ONLY || roleMode == PHONE_ONLY_LEFT) {
-            return phoneHand ? DEVICE_PHONE : DEVICE_NONE;
-        }
-        return phoneHand ? DEVICE_PHONE : DEVICE_CF20;
-    }
-
-    public static int leftDevice(Context context) {
-        int stored = storedLeftDevice(context);
-        return stored == DEVICE_AUTO ? legacyHandDevice(context, false) : stored;
-    }
-
-    public static int rightDevice(Context context) {
-        int stored = storedRightDevice(context);
-        return stored == DEVICE_AUTO ? legacyHandDevice(context, true) : stored;
-    }
-
     public static void saveHandDevices(Context context, boolean phoneEnabled, int left, int right) {
         SharedPreferences.Editor editor = prefs(context).edit();
         editor.putBoolean("phone", phoneEnabled);
@@ -112,6 +167,7 @@ public final class Cv10ControllerRoles {
         // Keep the phone service's own hand flag in sync with a pinned phone assignment.
         if (left == DEVICE_PHONE && right != DEVICE_PHONE) editor.putInt("phone_hand", HAND_LEFT);
         else if (right == DEVICE_PHONE) editor.putInt("phone_hand", HAND_RIGHT);
+        else editor.putInt("phone_hand", HAND_AUTO);
         editor.apply();
     }
 
@@ -138,11 +194,17 @@ public final class Cv10ControllerRoles {
     public static void setPhoneHand(Context context, int hand) {
         int left = storedLeftDevice(context), right = storedRightDevice(context);
         if (hand == PHONE_LEFT) {
-            if (right == DEVICE_PHONE) right = DEVICE_AUTO;
-            saveHandDevices(context, true, DEVICE_PHONE, right);
+            // The phone takes the left hand. A CF20 that held that hand moves to
+            // the right one, opposite the phone.
+            int newRight = right == DEVICE_PHONE ? DEVICE_AUTO : right;
+            if (newRight == DEVICE_AUTO && left == DEVICE_CF20) newRight = DEVICE_CF20;
+            saveHandDevices(context, true, DEVICE_PHONE, newRight);
         } else if (hand == PHONE_RIGHT) {
-            if (left == DEVICE_PHONE) left = DEVICE_AUTO;
-            saveHandDevices(context, true, left, DEVICE_PHONE);
+            // The phone takes the right hand. A CF20 that held that hand moves
+            // to the left one, opposite the phone.
+            int newLeft = left == DEVICE_PHONE ? DEVICE_AUTO : left;
+            if (newLeft == DEVICE_AUTO && right == DEVICE_CF20) newLeft = DEVICE_CF20;
+            saveHandDevices(context, true, newLeft, DEVICE_PHONE);
         } else {
             int newLeft = left == DEVICE_PHONE || left == DEVICE_AUTO ? DEVICE_NONE : left;
             int newRight = right == DEVICE_PHONE || right == DEVICE_AUTO ? DEVICE_NONE : right;

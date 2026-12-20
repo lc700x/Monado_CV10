@@ -512,6 +512,7 @@ if(XRT_BUILD_DRIVER_ANDROID)
 				   android/cv10_device.c android/cv10_device.h
 				   android/cv10_controller.c android/cv10_controller.h android/cv10_gamepad.c
 				   android/cv10_pose_models.c android/cv10_pose_models.h
+				   android/cv10_roles.c android/cv10_roles.h
 		)
 	target_link_libraries(
 		drv_android

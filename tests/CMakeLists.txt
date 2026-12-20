@@ -6,6 +6,7 @@
 set(tests
     tests_cv10_arm
     tests_cv10_cf20_pose
+    tests_cv10_roles
     tests_cv10_touchpad
     tests_cxx_wrappers
     tests_deque
@@ -85,7 +86,9 @@ endforeach()
 target_sources(tests_cv10_arm PRIVATE ../src/xrt/drivers/android/cv10_pose_models.c)
 target_include_directories(tests_cv10_arm PRIVATE ../src/xrt/drivers)
 target_include_directories(tests_cv10_cf20_pose PRIVATE ../src/xrt/drivers)
+target_include_directories(tests_cv10_roles PRIVATE ../src/xrt/drivers)
 target_include_directories(tests_cv10_touchpad PRIVATE ../src/xrt/drivers)
+target_sources(tests_cv10_roles PRIVATE ../src/xrt/drivers/android/cv10_roles.c)
 target_link_libraries(tests_cv10_arm PRIVATE aux_math)
 target_link_libraries(tests_cv10_cf20_pose PRIVATE aux_math)
 target_link_libraries(tests_cxx_wrappers PRIVATE xrt-interfaces)

@@ -3,6 +3,7 @@
 #include "cv10_cf20_pose_cache.h"
 #include "cv10_cf20_pose_filter.h"
 #include "cv10_pose_models.h"
+#include "cv10_roles.h"
 #include "cv10_touchpad.h"
 #include "cv10_device.h"
 
@@ -1476,7 +1477,6 @@ enum
 	CV10_DEV_PHONE = 1,
 	CV10_DEV_CF20 = 2,
 	CV10_DEV_KIT = 3,
-	CV10_DEV_LEGACY = -2, /* desired sentinel: legacy CF20/phone dynamic assignment */
 };
 
 static bool
@@ -1538,18 +1538,6 @@ controller_roles(struct xrt_system_devices *xsysd, struct xrt_system_roles *out)
 	int stored[2] = {-1, -1}, effective[2] = {0, 0};
 	bool have_selection = query_hand_devices(stored, effective);
 	bool kit_connected = have_selection && cv10_kit_connected();
-	int desired[2];
-	for (int side = 0; side < 2; side++) {
-		if (!have_selection) {
-			desired[side] = CV10_DEV_LEGACY;
-		} else if (stored[side] != -1) {
-			desired[side] = stored[side];
-		} else if (kit_connected) {
-			desired[side] = CV10_DEV_KIT;
-		} else {
-			desired[side] = CV10_DEV_LEGACY;
-		}
-	}
 
 	struct cv10_controller *cf = anchor->has_cf20
 	                                 ? (struct cv10_controller *)xsysd->static_xdevs[anchor->cf20_index]
@@ -1606,33 +1594,23 @@ controller_roles(struct xrt_system_devices *xsysd, struct xrt_system_roles *out)
 	}
 
 	int32_t picked[2] = {-1, -1};
-	for (int side = 0; side < 2; side++) {
-		int32_t kit_side = side == 0 ? (kit_left_ready ? anchor->kit_left_index : -1)
-		                             : (kit_right_ready ? anchor->kit_right_index : -1);
-		int32_t candidate = -1;
-		if (desired[side] == CV10_DEV_LEGACY) {
-			candidate = side == 0 ? legacy_left : legacy_right;
-		} else if (desired[side] == CV10_DEV_PHONE) {
-			candidate = phone_ready ? (int32_t)anchor->phone_index : -1;
-		} else if (desired[side] == CV10_DEV_CF20) {
-			candidate = cf_ready ? (int32_t)anchor->cf20_index : -1;
-		} else if (desired[side] == CV10_DEV_KIT) {
-			candidate = kit_side;
-		}
-		if (candidate >= 0 && (candidate == picked[0] || candidate == picked[1])) candidate = -1;
-		if (candidate < 0 && desired[side] != CV10_DEV_NONE) {
-			int32_t fallbacks[4] = {side == 0 ? legacy_left : legacy_right, kit_side,
-			                        phone_ready ? (int32_t)anchor->phone_index : -1,
-			                        cf_ready ? (int32_t)anchor->cf20_index : -1};
-			for (int f = 0; f < 4; f++) {
-				int32_t c = fallbacks[f];
-				if (c >= 0 && c != picked[0] && c != picked[1]) {
-					candidate = c;
-					break;
-				}
-			}
-		}
-		picked[side] = candidate;
+	{
+		/* The arrangement: the Java side owns the phone and the CF20 hands,
+		 * this side turns it into device indices. */
+		struct cv10_roles_input roles = {
+		    .stored = {stored[0], stored[1]},
+		    .effective = {effective[0], effective[1]},
+		    .have_selection = have_selection,
+		    .kit_connected = kit_connected,
+		    .phone_ready = phone_ready,
+		    .cf_ready = cf_ready,
+		    .phone_index = anchor->has_phone ? (int32_t)anchor->phone_index : -1,
+		    .cf20_index = anchor->has_cf20 ? (int32_t)anchor->cf20_index : -1,
+		    .kit_index = {kit_left_ready ? anchor->kit_left_index : -1,
+		                 kit_right_ready ? anchor->kit_right_index : -1},
+		    .legacy = {legacy_left, legacy_right},
+		};
+		cv10_roles_resolve(&roles, picked);
 	}
 	int32_t left = picked[0], right = picked[1];
 

@@ -327,7 +327,13 @@ class Cv10PhoneControllerService @Inject constructor(@ApplicationContext private
             values[17] = touch?.y ?: 0f
         }
         if (values.size >= 19) values[18] = if (primaryOut and Action.STICK != 0) 1f else 0f
-        if (values.size > 19) values[19] = Cv10ControllerRoles.mode(context).toFloat()
+        // The role mode mirrors the hand the phone serves: SWAPPED puts the
+        // phone on the right, AUTO on the left.
+        if (values.size > 19) values[19] = if (right) {
+            Cv10ControllerRoles.SWAPPED.toFloat()
+        } else {
+            Cv10ControllerRoles.AUTO.toFloat()
+        }
         if (values.size >= 23) {
             values[20] = primaryOut.toFloat()
             values[21] = Action.forHand(buttons, false, false).and(Action.BUTTON_MASK).toFloat()

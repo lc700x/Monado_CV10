@@ -169,7 +169,6 @@ public final class Cv10ControllerReader {
             cf20HomePulseUntilNs = 0;
             return 0;
         }
-        final int mode = Cv10ControllerRoles.mode(context);
         if (!Cv10ControllerRoles.cf20Active(context)) return 0;
         Cv10ControllerRoles.noteCf20Report(sample.arrivalNs);
         Cv10ControllerReport report = sample.report;
@@ -239,16 +238,19 @@ public final class Cv10ControllerReader {
         values[16] = suppressTrigger ? (buttons & ~Cv10ControllerReport.TRIGGER) : buttons;
         values[17] = report.touchX;
         values[18] = report.touchY;
-        values[19] = mode;
+        // The CF20 serves the hand opposite the phone. The native driver reads
+        // this as the role mode, so its legacy fallback matches the current
+        // arrangement instead of the retired three-mode preference.
+        final boolean cf20Right = Cv10ControllerRoles.cf20IsRight(context);
+        values[19] = cf20Right ? Cv10ControllerRoles.AUTO : Cv10ControllerRoles.SWAPPED;
         if (values.length >= 23) {
             int mappedButtons = mapping.buttons(suppressTrigger);
             mappedButtons = (mappedButtons & ~Cv10ControllerActions.HOME) |
                     (cf20HomeOut != 0 ? Cv10ControllerActions.HOME : 0);
             values[20] = mappedButtons;
-            final boolean phoneRight = mode != Cv10ControllerRoles.SWAPPED && mode != Cv10ControllerRoles.PHONE_ONLY_LEFT;
-            values[21] = Cv10PhoneControllerService.extraButtons(phoneRight);
+            values[21] = Cv10PhoneControllerService.extraButtons(cf20Right);
             values[22] = mapping.curve();
-            org.freedesktop.monado.auxiliary.Cv10GamepadState.hand(values, phoneRight, false);
+            org.freedesktop.monado.auxiliary.Cv10GamepadState.hand(values, cf20Right, false);
         }
         if (values.length >= 24) values[23] = Cv10SimulationSettings.poseOptions(simulation);
         Cv10SimulationSettings.writeAimPitch(simulation, Cv10SimulationSettings.CF20_AIM_PITCH, values);

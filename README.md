@@ -4,7 +4,9 @@ HUAWEI VR Glass CV10 的 Android OpenXR 运行时。包名为 `org.cv10.monado.o
 
 ## 安装
 
-**v0.1.4-rc.14** 发布 ARM64 完整版，内置手机、CF20、原厂 6DoF 左右手模型和定位资源。预览包名为 `org.cv10.monado.out_of_process.launcher_preview`，版本代码为 117，可覆盖同签名的预览版。[ARM64 完整版与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.14) · [安卓连接配置教程](https://rayforloy.github.io/HUAWEI_CV10_EVO/)
+**v0.1.4-rc.15** 发布 ARM64 完整版，内置手机、CF20、原厂 6DoF 左右手模型和定位资源。预览包名为 `org.cv10.monado.out_of_process.launcher_preview`，版本代码为 118，可覆盖同签名的预览版。[ARM64 完整版与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.15) · [安卓连接配置教程](https://rayforloy.github.io/HUAWEI_CV10_EVO/)
+
+rc.15 修复客户端在挂载动作集后立即查询交互配置时拿到空路径的问题，交互配置改为按需解析并在就绪时推送变化事件。Wolvic 的手柄模型和射线由此恢复。纯 3DoF 套件手柄改用与手机、CF20 相同的手臂模型定位手腕，6DoF 光学路径未改动。3D Home 状态栏显示电量百分比，长按 Home 同时回正手机模拟手柄，手机手柄激活时激光朝向前方。
 
 rc.14 在 Pocket XR 兼容桥接中复用未变化的捕获图像，每帧仍更新姿态并提交图层。合成器减少 Vulkan 呈现时序查询和同步开销，CF20 由蓝牙报告唤醒处理线程，手机手柄减少重复的姿态坐标换算。帧率、延迟和功耗收益仍待同机复测。[静态性能审查与复测条件](history/cv10-static-performance-review.md)
 

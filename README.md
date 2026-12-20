@@ -4,7 +4,9 @@ HUAWEI VR Glass CV10 的 Android OpenXR 运行时。包名为 `org.cv10.monado.o
 
 ## 安装
 
-**v0.1.4-rc.16** 发布 ARM64 完整版，内置手机、CF20、原厂 6DoF 左右手模型和定位资源。预览包名为 `org.cv10.monado.out_of_process.launcher_preview`，版本代码为 119，可覆盖同签名的预览版。[ARM64 完整版与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.16) · [安卓连接配置教程](https://rayforloy.github.io/HUAWEI_CV10_EVO/)
+**v0.1.4-rc.17** 发布 ARM64 完整版，内置手机、CF20、原厂 6DoF 左右手模型和定位资源。预览包名为 `org.cv10.monado.out_of_process.launcher_preview`，版本代码为 120，可覆盖同签名的预览版。[ARM64 完整版与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.17) · [安卓连接配置教程](https://rayforloy.github.io/HUAWEI_CV10_EVO/)
+
+rc.17 让 CF20 的初始位姿朝前。CF20 第一次给出可用姿态时，运行时读取当前头显朝向作为基准，射线直接指向用户正在看的方向，与 3D Home 把面板锚定到当前头部朝向、以及长按 Home 重取朝向的做法一致。此前保存过的校准偏航只在头显姿态尚未到达的短时间内兜底，不再顶替实时朝向，因为保存下来的方位属于保存那一刻的头显姿态。3D Home 的射线由 2 mm 加粗到 4 mm，光标光斑直径放大到两倍。6DoF 光学融合路径未改动。
 
 rc.16 修复手机模拟手柄换手时 CF20 手柄不跟随的问题。手机固定到一只手后，CF20 自动移到另一只手，两者不再抢同一只手，也不会被丢弃。角色解析移到统一的编排规则上：固定的设备优先，自动手按编排分配，回退时保证设备不重复占用。6DoF 光学融合路径未改动。
 

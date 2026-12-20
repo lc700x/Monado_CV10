@@ -263,9 +263,9 @@ Windows 使用 JDK 17、Python 3、Android SDK Platform 35、Build Tools 34.0.0�
 
 公开 APK 支持在 Monado CV10 首页的「更多选项 → 导入已校准的 CF20 手柄模型」选择本地 GLB。运行时校验文件摘要，保存到应用私有目录。重新打开 OpenXR 应用后，使用真实 CF20 的那只手可以提供模型。未导入时，CF20 的按键、瞄准和握持位姿仍可用。手机触控板启用并产生姿态后，运行时可独立提供随包分发的手机模型。提取步骤和已校准文件的摘要见[模型说明](https://github.com/RayforLoy/HUAWEI_CV10_EVO/blob/codex/cv10-company-handoff/controller/cf20-openxr-model.md)。
 
-自行构建可指定 `-Pcv10ControllerModel=D:/path/to/cf20.glb` 嵌入本地 CF20 模型。CF20 模型以握持点为原点，按键朝上，前端朝 OpenXR 局部 −Z。指定 `-Pcv10KitControllerModelDir=D:/path/to/kit-models` 可嵌入套件的两个握持坐标 GLB，目录中应有 `cv10_kit_left.glb` 和 `cv10_kit_right.glb`。启用双手定位后，两只 6DoF 手柄按各自的跟踪位姿提供模型。
+仓库内的 `assets/models/` 保存这三份渲染模型，`scripts/build-cv10-apks.ps1` 默认把它们嵌入构建产物，3D Home 因此可以直接画出 CF20 手柄和两只 6DoF 套件手柄，不需要用户再手动导入文件。CF20 文件与运行时导入路径接受的校准模型逐字节相同，SHA-256 为 `76e976932c96b7ebc3f844b773e8476dd16777d29e8a5d2a447f332a1a141087`，长度 182180 字节，两条路径给出的模型缓存 ID 一致。套件模型为 `cv10_kit_left.glb`（SHA-256 `1ce06965398904ae90fcc1d62c7e665014153e6e81cc2dc0bf34b5c60a70f934`）与 `cv10_kit_right.glb`（SHA-256 `8487df9334181d85b9a49a40521f3104d34387ec408bacc07cf5d4e69ed06b17`）。需要不含模型的构建时，给脚本加 `-NoEmbeddedModels`。内嵌生效后首页的导入入口仍可使用，导入同一文件得到相同结果；导入校验只接受上述摘要，因此两条路径不会给出不同的模型。
 
-仓库内的 `assets/models/` 保存这三份渲染模型，`scripts/build-cv10-apks.ps1` 默认把它们嵌入构建产物，3D Home 因此可以直接画出 CF20 手柄和两只 6DoF 套件手柄，不需要用户再手动导入文件。CF20 文件与运行时导入路径接受的校准模型逐字节相同，SHA-256 为 `76e976932c96b7ebc3f844b773e8476dd16777d29e8a5d2a447f332a1a141087`，长度 182180 字节，两条路径给出的模型缓存 ID 一致。套件模型为 `cv10_kit_left.glb`（SHA-256 `1ce06965398904ae90fcc1d62c7e665014153e6e81cc2dc0bf34b5c60a70f934`）与 `cv10_kit_right.glb`（SHA-256 `8487df9334181d85b9a49a40521f3104d34387ec408bacc07cf5d4e69ed06b17`）。需要不含模型的构建时，给脚本加 `-NoEmbeddedModels`。
+自行构建可指定 `-Pcv10ControllerModel=D:/path/to/cf20.glb` 改用本地 CF20 模型。CF20 模型以握持点为原点，按键朝上，前端朝 OpenXR 局部 −Z。指定 `-Pcv10KitControllerModelDir=D:/path/to/kit-models` 可改用套件的两个握持坐标 GLB，目录中应有 `cv10_kit_left.glb` 和 `cv10_kit_right.glb`。启用双手定位后，两只 6DoF 手柄按各自的跟踪位姿提供模型。
 
 本地构建可指定 `-Pcv10KitSdkAssets=D:/path/to/kit-assets`。在该目录的 `cv10-kit-sdk/` 下放置已核对摘要的 `libarvr_slam.so`、`libVR6Dof.so`、`libc++_shared.so`、`libhiai_ir.so`、`libhiai.so`、`libhcl.so`、`libhiai_hcl_model_runtime.so`、`SDmmm1_fp16_480_640.om` 和按套件文档生成的 `hand-config.bin`。运行时在使用定位功能时校验并从 APK 解出所需的资源。
 

@@ -36,7 +36,8 @@ if (!$NoEmbeddedModels) {
 # SNPE SDK root with include/SNPE and lib/aarch64-android.
 $handSdkArguments = @()
 if (!$NoOfficialHandSdk) {
-    $research = Join-Path (Split-Path $root -Parent) '.research'
+    $repo = Split-Path (Split-Path $root -Parent) -Parent
+    $research = Join-Path $repo '.research'
     $kitSdkAssets = Join-Path $research 'kit-sdk-assets'
     $snpeSdk = Join-Path $research 'qairt_native/qairt/2.26.2.240911'
     if (!(Test-Path -LiteralPath (Join-Path $kitSdkAssets 'cv10-kit-sdk') -PathType Container)) {

@@ -4,7 +4,9 @@ HUAWEI VR Glass CV10 的 Android OpenXR 运行时。包名为 `org.cv10.monado.o
 
 ## 安装
 
-**v0.1.4-rc.15** 发布 ARM64 完整版，内置手机、CF20、原厂 6DoF 左右手模型和定位资源。预览包名为 `org.cv10.monado.out_of_process.launcher_preview`，版本代码为 118，可覆盖同签名的预览版。[ARM64 完整版与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.15) · [安卓连接配置教程](https://rayforloy.github.io/HUAWEI_CV10_EVO/)
+**v0.1.4-rc.16** 发布 ARM64 完整版，内置手机、CF20、原厂 6DoF 左右手模型和定位资源。预览包名为 `org.cv10.monado.out_of_process.launcher_preview`，版本代码为 119，可覆盖同签名的预览版。[ARM64 完整版与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.16) · [安卓连接配置教程](https://rayforloy.github.io/HUAWEI_CV10_EVO/)
+
+rc.16 修复手机模拟手柄换手时 CF20 手柄不跟随的问题。手机固定到一只手后，CF20 自动移到另一只手，两者不再抢同一只手，也不会被丢弃。角色解析移到统一的编排规则上：固定的设备优先，自动手按编排分配，回退时保证设备不重复占用。6DoF 光学融合路径未改动。
 
 rc.15 修复客户端在挂载动作集后立即查询交互配置时拿到空路径的问题，交互配置改为按需解析并在就绪时推送变化事件。Wolvic 的手柄模型和射线由此恢复。纯 3DoF 套件手柄改用与手机、CF20 相同的手臂模型定位手腕，6DoF 光学路径未改动。3D Home 状态栏显示电量百分比，长按 Home 同时回正手机模拟手柄，手机手柄激活时激光朝向前方。
 

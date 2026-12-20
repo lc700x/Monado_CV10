@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$version = '0.1.4-rc.15'
+$version = '0.1.4-rc.16'
 if ($PreviewAbi -and !$UnifiedPreview) { throw 'PreviewAbi requires UnifiedPreview' }
 $builds = if ($UnifiedPreview) {
     $arguments = @('-Pcv10LauncherPreview=true')
@@ -33,8 +33,14 @@ try {
         $name = $build.Name
         $buildLog = "$dest/$name-build.log"
         $gradleArguments = $build.Arguments
-        & .\gradlew.bat --console=plain --max-workers=6 @gradleArguments :src:xrt:targets:openxr_android:packageOutOfProcessRelease *> $buildLog
-        if ($LASTEXITCODE) { throw "Build failed. See $buildLog" }
+        # Gradle writes javac deprecation notes to stderr; PowerShell turns
+        # those into error records, so keep the exit code as the only verdict.
+        $previousPreference = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & .\gradlew.bat --console=plain --max-workers=6 @gradleArguments :src:xrt:targets:openxr_android:packageOutOfProcessRelease 2>&1 | Out-File -FilePath $buildLog -Encoding utf8
+        $gradleExit = $LASTEXITCODE
+        $ErrorActionPreference = $previousPreference
+        if ($gradleExit) { throw "Build failed. See $buildLog" }
         $inputApk = Get-Item src/xrt/targets/openxr_android/build/outputs/apk/outOfProcess/release/openxr_android-outOfProcess-release-unsigned.apk
         if (!$inputApk) { throw "Unsigned APK missing" }
         & "$bt/zipalign.exe" -f -P 16 4 $inputApk.FullName "$dest/aligned.tmp.apk"

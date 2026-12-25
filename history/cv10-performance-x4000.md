@@ -29,7 +29,7 @@
 
 ## 外接屏按内屏 60 Hz 节拍呈现（2026-12-26）
 
-眼镜外接屏活动模式为 70 Hz，但呈现间隔 p50 为 16.67 ms、p95 为 33.33 ms。`dumpsys SurfaceFlinger` 显示 `pacesetterDisplayId` 是手机内屏（60 Hz）。推断 SurfaceFlinger 按内屏节拍合成外接屏，上限约 60 fps 且在 70 Hz 面板上抖动。尚未验证关闭内屏背板（设备不休眠）能否让外接屏成为 pacesetter。合成器 GPU 时间 p50 约 13.9 ms，70 Hz 的帧预算是 14.3 ms，即使节拍解除，余量也很小。
+眼镜外接屏活动模式为 70 Hz，但呈现间隔 p50 为 16.67 ms、p95 为 33.33 ms。`dumpsys SurfaceFlinger` 显示 `pacesetterDisplayId` 是手机内屏（60 Hz）。推断 SurfaceFlinger 按内屏节拍合成外接屏，上限约 60 fps 且在 70 Hz 面板上抖动。实测关闭内屏（`SurfaceControl.setDisplayPowerMode`，设备不休眠，亮屏/熄屏各两轮，每轮 20 秒）无效：`pacesetterDisplayId` 仍是内屏，vsync 变为合成节拍，呈现反馈时间戳停在熄屏时刻，运行时仍在渲染但无法得知帧是否到达眼镜。亮屏两轮均为 53.7 次/秒。因此不做“VR 时关闭手机屏幕”。合成器 GPU 时间 p50 约 13.9 ms，70 Hz 的帧预算是 14.3 ms，即使节拍解除，余量也很小。
 
 ## 推迟 GPU 等待的对照（2026-12-26）
 

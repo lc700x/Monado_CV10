@@ -31,6 +31,12 @@
 
 眼镜外接屏活动模式为 70 Hz，但呈现间隔 p50 为 16.67 ms、p95 为 33.33 ms。`dumpsys SurfaceFlinger` 显示 `pacesetterDisplayId` 是手机内屏（60 Hz）。推断 SurfaceFlinger 按内屏节拍合成外接屏，上限约 60 fps 且在 70 Hz 面板上抖动。实测关闭内屏（`SurfaceControl.setDisplayPowerMode`，设备不休眠，亮屏/熄屏各两轮，每轮 20 秒）无效：`pacesetterDisplayId` 仍是内屏，vsync 变为合成节拍，呈现反馈时间戳停在熄屏时刻，运行时仍在渲染但无法得知帧是否到达眼镜。亮屏两轮均为 53.7 次/秒。因此不做“VR 时关闭手机屏幕”。合成器 GPU 时间 p50 约 13.9 ms，70 Hz 的帧预算是 14.3 ms，即使节拍解除，余量也很小。
 
+## 手柄丢失：LED 检测模型未加载（2026-12-26）
+
+用 SNPE 2.26 构建的 APK 在 X4000 上输出 `SNPE DSP/HTP runtime is unavailable`、`AIdetectPhoneNpu Model Load Failed!`，之后每帧 `AIdetect come out faile!`（157 秒内 6246 次）。改用 SNPE 2.17.0.231124 构建后模型加载成功，HTP 推理平均约 6.9 ms，检测失败 0 次。`build-cv10-apks.ps1` 现默认使用本机的 2.17。
+
+第二次录制（85 秒，含视野外与快速移动）中，两只手柄首次定位后没有再报告丢失，追踪会话没有重启；用户判断“好一些”。两次录制的时长和动作不同，不能逐项对比百分比。定位前约 33–37 秒为丢失状态，原因未查。首次录制中还有一次约 20 秒的追踪会话重启，日志显示其前手机上有返回手势，未确认因果。
+
 ## 应用帧率与默认值回退（2026-12-26）
 
 此前只统计了合成器的呈现次数。按应用交付的新画面统计（`hello_xr`，两轮，35 fps 路径均为帧末等待）：

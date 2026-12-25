@@ -16,7 +16,7 @@ import subprocess
 import time
 
 FIELD = re.compile(r"(\w+)=(-?\d+)\b")
-LINE = re.compile(r"\b(CV10_(?:DRAW|GPU|FEEDBACK|SCANOUT))\b(.*)")
+LINE = re.compile(r"\b(CV10_(?:DRAW|GPU|FEEDBACK|SCANOUT|PRESENT|WAIT))\b(.*)")
 
 
 def percentile(values, q):
@@ -25,7 +25,8 @@ def percentile(values, q):
 
 
 def summarise(text):
-    draws, targets, shown, gpu = {}, {}, {}, []
+    draws, targets, shown, gpu, waits = {}, {}, {}, [], []
+    presented = None
     for match in LINE.finditer(text):
         tag, rest = match.groups()
         f = {k: int(v) for k, v in FIELD.findall(rest)}
@@ -35,6 +36,13 @@ def summarise(text):
             targets[f["id"]] = f["target_ns"]
         elif tag == "CV10_GPU":
             gpu.append((f["end"] - f["start"]) / 1e6)
+        elif tag == "CV10_PRESENT":
+            presented = f["end"]
+        elif tag == "CV10_WAIT":
+            # Logged after the compositor's queue-idle wait that follows each present.
+            if presented is not None:
+                waits.append((f["start"] - presented) / 1e6)
+                presented = None
         else:
             shown[f["id"]] = (f["desired"], f["actual"])
 
@@ -50,6 +58,7 @@ def summarise(text):
     series = {
         "present interval ms": intervals,
         "compositor GPU ms": gpu,
+        "present to GPU idle ms": waits,
         # The head pose is sampled right after CV10_DRAW.
         "draw to present ms": [(shown[i][1] - at) / 1e6 for i, at in draws.items() if i in shown],
         "pose prediction error ms": [(shown[i][1] - t) / 1e6 for i, t in targets.items() if i in shown],
@@ -84,12 +93,15 @@ def self_test():
         actual = desired + (10 * ms if i == 5 else 0)
         lines.append(f"I CV10_DRAW id={i} at={desired - 8 * ms} predicted={desired} layer=0 fused_inset=0")
         lines.append(f"I CV10_GPU id={i} start={desired} end={desired + 3 * ms} now={desired}")
+        lines.append(f"I CV10_PRESENT id={i} image=0 start={desired} end={desired + ms}")
+        lines.append(f"I CV10_WAIT start={desired + 6 * ms} end={desired + 6 * ms} explicit=0")
         lines.append(f"I CV10_FEEDBACK id={i} desired={desired} actual={actual} earliest=0 margin=0 now=0")
     rows = summarise("\n".join(lines))
     assert rows["presented frames"] == 9  # frames 5 and 6 share a present time
     assert rows["late by >2 ms, %"] == 10
     assert rows["compositor GPU ms p50"] == 3
     assert rows["draw to present ms p50"] == 8
+    assert rows["present to GPU idle ms p50"] == 5
     assert summarise("")["presents/s"] is None
     print("ok")
 

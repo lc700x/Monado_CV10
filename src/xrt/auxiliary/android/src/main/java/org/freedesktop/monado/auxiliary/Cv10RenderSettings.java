@@ -9,7 +9,7 @@ public final class Cv10RenderSettings {
     public static final int BASELINE_EYE_SIZE = 1600;
     // Huawei High: 1280 pixels across 0.4 of the full tangent extent.
     public static final int HUAWEI_CENTER_EYE_SIZE = 3200;
-    private static final int DEFAULT_SUPERSAMPLING_EYE_SIZE = BASELINE_EYE_SIZE;
+    private static final int DEFAULT_SUPERSAMPLING_EYE_SIZE = 2240;
     public static final String SUPERSAMPLING_EYE_SIZE = "supersampling_eye_size";
 
     private Cv10RenderSettings() {}

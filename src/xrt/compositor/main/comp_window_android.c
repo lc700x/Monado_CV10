@@ -11,6 +11,7 @@
 
 #include "xrt/xrt_compiler.h"
 
+#include "util/u_debug.h"
 #include "util/u_misc.h"
 #include "util/u_time.h"
 
@@ -30,6 +31,8 @@
 #include <linux/input.h>
 
 #define WINDOW_TITLE "Monado"
+
+DEBUG_GET_ONCE_NUM_OPTION(cv10_frame_period_us, "CV10_FRAME_PERIOD_US", 0)
 
 /*
  *
@@ -201,6 +204,13 @@ comp_window_android_init_swapchain(struct comp_target *ct, uint32_t width, uint3
 		if (isfinite(hz) && hz > 0.0f) {
 			c->frame_interval_ns = time_s_to_ns(1.0 / hz);
 			COMP_INFO(c, "CV10_OUTPUT_RATE %.2f Hz period_ns=%" PRIi64, hz, c->frame_interval_ns);
+		}
+
+		// Experiment: pace at a fixed period instead, such as a multiple of the phone screen's vsync.
+		const long period_us = debug_get_num_option_cv10_frame_period_us();
+		if (period_us > 0) {
+			c->frame_interval_ns = period_us * 1000LL;
+			COMP_INFO(c, "CV10_FRAME_PERIOD override period_ns=%" PRIi64, c->frame_interval_ns);
 		}
 	}
 

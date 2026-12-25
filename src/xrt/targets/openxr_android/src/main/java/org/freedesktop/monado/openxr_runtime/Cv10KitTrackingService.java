@@ -299,6 +299,8 @@ public final class Cv10KitTrackingService extends Service {
         final Cv10KitReport.HmdPose pose;
         final int state;
         final long opticalFrameSequence;
+        /** Head linear velocity in m/s, or null. Set before the sample is published. */
+        float[] velocity;
 
         TimedPose(long timeNs, Cv10KitReport.HmdPose pose) {
             this(timeNs, pose, 2, 0);
@@ -313,6 +315,43 @@ public final class Cv10KitTrackingService extends Service {
             this.pose = pose;
             this.state = state;
             this.opticalFrameSequence = opticalFrameSequence;
+        }
+    }
+
+    /** Head velocity from recent positions, for the runtime to predict ahead with. */
+    static final class HeadVelocity {
+        private static final long WINDOW_NS = 30_000_000L;
+        private static final long MAX_GAP_NS = 100_000_000L;
+        private static final float MAX_SPEED = 2f;
+        private final long[] times = new long[16];
+        private final float[] positions = new float[16 * 3];
+        private int count;
+
+        /** Records a sample and returns its velocity, or null when unknown or implausible. */
+        float[] add(long timeNs, float x, float y, float z) {
+            float[] velocity = null;
+            for (int back = 1; back <= Math.min(count, times.length); back++) {
+                int i = (count - back) % times.length;
+                long dt = timeNs - times[i];
+                if (dt < WINDOW_NS) continue;
+                if (dt <= MAX_GAP_NS) {
+                    float s = 1e9f / dt;
+                    float vx = (x - positions[3 * i]) * s;
+                    float vy = (y - positions[3 * i + 1]) * s;
+                    float vz = (z - positions[3 * i + 2]) * s;
+                    // Anything faster is a tracker jump, not a head.
+                    if (vx * vx + vy * vy + vz * vz <= MAX_SPEED * MAX_SPEED) {
+                        velocity = new float[] {vx, vy, vz};
+                    }
+                }
+                break;
+            }
+            int i = count++ % times.length;
+            times[i] = timeNs;
+            positions[3 * i] = x;
+            positions[3 * i + 1] = y;
+            positions[3 * i + 2] = z;
+            return velocity;
         }
     }
 
@@ -596,6 +635,8 @@ public final class Cv10KitTrackingService extends Service {
         out[5] = pose.qz;
         out[6] = pose.qw;
         for (int i = 7; i < out.length; i++) out[i] = 0;
+        float[] velocity = sample.velocity;
+        if (velocity != null && out.length >= 13) System.arraycopy(velocity, 0, out, 10, 3);
         return sample.timeNs;
     }
 
@@ -1539,6 +1580,7 @@ public final class Cv10KitTrackingService extends Service {
         long lastValidPoseNs = 0;
         int rawHandDiagnostics = 0;
         byte[] poseBuffer = new byte[Cv10KitReport.HeadPose.BYTES];
+        HeadVelocity headVelocity = new HeadVelocity();
         ByteBuffer handOutput =
                 hands == null
                         ? null
@@ -1926,7 +1968,9 @@ public final class Cv10KitTrackingService extends Service {
                                     sessionRebasePending = false;
                                 }
                                 Cv10KitReport.HmdPose world = sessionTransform.apply(raw);
-                                latest = new TimedPose(mapped, world);
+                                TimedPose sample = new TimedPose(mapped, world);
+                                sample.velocity = headVelocity.add(mapped, world.x, world.y, world.z);
+                                latest = sample;
                                 float worldDistSq =
                                         world.x * world.x + world.y * world.y + world.z * world.z;
                                 if (worldDistSq <= 16f) {

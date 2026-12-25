@@ -11,6 +11,7 @@
 #include "math/m_relation_history.h"
 #include "os/os_threading.h"
 #include "os/os_time.h"
+#include "util/u_debug.h"
 #include "util/u_device.h"
 #include "util/u_distortion_mesh.h"
 #include "util/u_logging.h"
@@ -20,6 +21,10 @@
 #include <math.h>
 
 #define CV10_KIT_HEAD_POSE_HOLD_NS 30000000000LL
+// Head position prediction: how far past a sample to extrapolate, and how old a sample may be to do so.
+#define CV10_HEAD_PREDICT_NS 100000000LL
+
+DEBUG_GET_ONCE_BOOL_OPTION(cv10_head_predict, "CV10_HEAD_PREDICT", true)
 
 static const float cv10_eye_panel_meters = 0.0384f;
 static const float cv10_fov_degrees = 95.0f;
@@ -304,7 +309,7 @@ cv10_kit_worker(void *ptr)
 				math_quat_rotate_vec3(&correction, &omega, &relation.angular_velocity);
 				relation.relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
 			}
-			if (linear.x || linear.y || linear.z) {
+			if (debug_get_bool_option_cv10_head_predict() && (linear.x || linear.y || linear.z)) {
 				relation.linear_velocity = linear;
 				relation.relation_flags |= XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
 			}
@@ -343,8 +348,10 @@ cv10_kit_worker(void *ptr)
 			os_thread_helper_unlock(&d->kit_worker);
 			m_relation_history_push(d->kit_history, &relation, native_pose_ns);
 			if (native_now - last_clock_log >= 2000000000LL) {
-				U_LOG_I("CV10 SLAM clock bridge offset=%.1f ms pose_age=%.1f ms",
-				        java_to_native_offset * 1e-6, (native_now - native_pose_ns) * 1e-6);
+				const struct xrt_vec3 *v3 = &relation.linear_velocity;
+				U_LOG_I("CV10 SLAM clock bridge offset=%.1f ms pose_age=%.1f ms head_speed=%.3f m/s",
+				        java_to_native_offset * 1e-6, (native_now - native_pose_ns) * 1e-6,
+				        sqrtf(v3->x * v3->x + v3->y * v3->y + v3->z * v3->z));
 				last_clock_log = native_now;
 			}
 			previous = time_ns;
@@ -500,10 +507,14 @@ cv10_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at_ns, stru
 		// the position source on that history, but take orientation from the
 		// 100Hz glasses IMU so the view does not freeze between visual poses.
 		int64_t kit_query = at_ns > 0 ? at_ns : latest;
-		if (kit_query > latest + 250000000) kit_query = latest + 250000000;
+		if (kit_query > latest + CV10_HEAD_PREDICT_NS) kit_query = latest + CV10_HEAD_PREDICT_NS;
 		struct xrt_space_relation kit = last;
 		struct xrt_space_relation historic;
-		if (m_relation_history_get(d->kit_history, kit_query, &historic) != M_RELATION_HISTORY_RESULT_INVALID) {
+		if (now - latest > CV10_HEAD_PREDICT_NS) {
+			// Stale: hold the position rather than carry an old velocity forward.
+			kit.relation_flags &= ~XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
+		} else if (m_relation_history_get(d->kit_history, kit_query, &historic) !=
+		           M_RELATION_HISTORY_RESULT_INVALID) {
 			kit = historic;
 		}
 		*out = kit;

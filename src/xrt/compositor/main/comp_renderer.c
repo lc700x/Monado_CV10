@@ -58,7 +58,7 @@
 
 DEBUG_GET_ONCE_LOG_OPTION(comp_frame_lag_level, "XRT_COMP_FRAME_LAG_LOG_AS_LEVEL", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(cv10_present_trace, "CV10_PRESENT_TRACE", false)
-DEBUG_GET_ONCE_BOOL_OPTION(cv10_deferred_gpu_wait, "CV10_DEFERRED_GPU_WAIT", false)
+DEBUG_GET_ONCE_BOOL_OPTION(cv10_deferred_gpu_wait, "CV10_DEFERRED_GPU_WAIT", true)
 #define LOG_FRAME_LAG(...) U_LOG_IFL(debug_get_log_option_comp_frame_lag_level(), u_log_get_global_level(), __VA_ARGS__)
 
 /*

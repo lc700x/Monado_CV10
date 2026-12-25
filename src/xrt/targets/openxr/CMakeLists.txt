@@ -39,4 +39,7 @@ if(ANDROID)
 	# The Khronos loader closes the runtime at xrDestroyInstance. Its calling
 	# thread can still have native thread-local destructors to run on exit.
 	target_link_options(${RUNTIME_TARGET} PRIVATE "LINKER:-z,nodelete")
+	# This library is loaded into the client app, whose linker namespace cannot
+	# see our libc++_shared.so (used for the SNPE/HiAI build). Link it statically.
+	target_link_options(${RUNTIME_TARGET} PRIVATE -static-libstdc++)
 endif()

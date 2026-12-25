@@ -253,9 +253,10 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_freedesktop_monado_ipc_MonadoImpl_nativeSetCv10RenderSettings(JNIEnv *,
                                                                     jclass,
                                                                     jint eye_size,
-                                                                    jboolean enhanced_render_mode)
+                                                                    jboolean enhanced_render_mode,
+                                                                    jint fps_cap)
 {
-	android_globals_set_cv10_render_settings(eye_size, enhanced_render_mode == JNI_TRUE);
+	android_globals_set_cv10_render_settings(eye_size, enhanced_render_mode == JNI_TRUE, fps_cap);
 }
 
 extern "C" JNIEXPORT void JNICALL

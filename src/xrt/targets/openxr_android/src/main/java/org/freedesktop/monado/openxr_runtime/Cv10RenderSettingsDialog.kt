@@ -19,6 +19,7 @@ internal fun showCv10RenderSettings(activity: Activity) {
     val savedSize = Cv10RenderSettings.readSupersamplingEyeSize(preferences)
     val presetSize = Cv10RenderSettings.HUAWEI_CENTER_EYE_SIZE
     val padding = (24 * activity.resources.displayMetrics.density).toInt()
+    val savedCap = Cv10RenderSettings.readFpsCap(preferences)
     val content = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(padding, 0, padding, 0)
@@ -58,6 +59,22 @@ internal fun showCv10RenderSettings(activity: Activity) {
     content.addView(TextView(activity).apply { setText(R.string.cv10_render_description) })
     content.addView(options)
     content.addView(size)
+    val caps = RadioGroup(activity)
+    for (cap in Cv10RenderSettings.FPS_CAPS) {
+        val button = RadioButton(activity).apply {
+            id = View.generateViewId()
+            tag = cap
+            text = if (cap == 0) {
+                activity.getString(R.string.cv10_fps_cap_off)
+            } else {
+                activity.getString(R.string.cv10_fps_cap_value, cap)
+            }
+        }
+        caps.addView(button)
+        if (cap == savedCap) caps.check(button.id)
+    }
+    content.addView(TextView(activity).apply { setText(R.string.cv10_fps_cap_description) })
+    content.addView(caps)
     val dialog = AlertDialog.Builder(activity)
         .setTitle(R.string.cv10_render_title)
         .setView(ScrollView(activity).apply { addView(content) })
@@ -80,6 +97,7 @@ internal fun showCv10RenderSettings(activity: Activity) {
         }
         preferences.edit()
             .putInt(Cv10RenderSettings.SUPERSAMPLING_EYE_SIZE, selectedSize)
+            .putInt(Cv10RenderSettings.FPS_CAP, caps.findViewById<RadioButton>(caps.checkedRadioButtonId).tag as Int)
             .apply()
         dialog.dismiss()
     }

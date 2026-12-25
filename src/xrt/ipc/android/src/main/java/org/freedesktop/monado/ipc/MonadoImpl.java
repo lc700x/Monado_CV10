@@ -78,7 +78,9 @@ public class MonadoImpl extends IMonado.Stub {
                 if (key == null || Cv10IpdSettings.IPD_MM.equals(key)) {
                     nativeSetCv10IpdMm(Cv10IpdSettings.readOverride(preferences));
                 }
-                if (key == null || Cv10RenderSettings.SUPERSAMPLING_EYE_SIZE.equals(key)) {
+                if (key == null
+                        || Cv10RenderSettings.SUPERSAMPLING_EYE_SIZE.equals(key)
+                        || Cv10RenderSettings.FPS_CAP.equals(key)) {
                     updateRenderSettings(preferences);
                 }
             };
@@ -99,7 +101,10 @@ public class MonadoImpl extends IMonado.Stub {
     }
 
     private static void updateRenderSettings(SharedPreferences preferences) {
-        nativeSetCv10RenderSettings(Cv10RenderSettings.readSupersamplingEyeSize(preferences), false);
+        nativeSetCv10RenderSettings(
+                Cv10RenderSettings.readSupersamplingEyeSize(preferences),
+                false,
+                Cv10RenderSettings.readFpsCap(preferences));
     }
 
     @Override
@@ -217,7 +222,8 @@ public class MonadoImpl extends IMonado.Stub {
     private static native void nativeSetCv10IpdMm(int ipdMm);
 
     @SuppressWarnings("JavaJniMissingFunction")
-    private static native void nativeSetCv10RenderSettings(int renderEyeSize, boolean enhancedRenderMode);
+    private static native void nativeSetCv10RenderSettings(
+            int renderEyeSize, boolean enhancedRenderMode, int fpsCap);
 
     /**
      * Native method that starts server.

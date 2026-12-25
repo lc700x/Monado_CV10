@@ -75,6 +75,7 @@ android_globals_set_cv10_home_time_ns(int64_t time_ns)
 }
 static std::atomic<int> cv10_render_eye_size{0};
 static std::atomic<bool> cv10_enhanced_render_mode{false};
+static std::atomic<int> cv10_fps_cap{0};
 
 int
 android_globals_get_cv10_ipd_mm(void)
@@ -100,9 +101,16 @@ android_globals_get_cv10_enhanced_render_mode(void)
 	return cv10_enhanced_render_mode.load(std::memory_order_relaxed);
 }
 
-void
-android_globals_set_cv10_render_settings(int render_eye_size, bool enhanced_render_mode)
+int
+android_globals_get_cv10_fps_cap(void)
 {
+	return cv10_fps_cap.load(std::memory_order_relaxed);
+}
+
+void
+android_globals_set_cv10_render_settings(int render_eye_size, bool enhanced_render_mode, int fps_cap)
+{
+	cv10_fps_cap.store(fps_cap, std::memory_order_relaxed);
 	cv10_render_eye_size.store(render_eye_size, std::memory_order_relaxed);
 	cv10_enhanced_render_mode.store(enhanced_render_mode, std::memory_order_relaxed);
 }

@@ -8,4 +8,7 @@
     <string name="cv10_render_custom">自定义超分辨率</string>
     <string name="cv10_render_size_hint">单眼正方形画面的边长（像素）</string>
     <string name="cv10_render_size_error">请输入 %1$d 到 %2$d 之间的像素数。</string>
+    <string name="cv10_fps_cap_description">帧率上限。限制帧率可让画面节拍更稳定。运行时重启后生效（强制停止 Monado CV10）。</string>
+    <string name="cv10_fps_cap_off">不限制</string>
+    <string name="cv10_fps_cap_value">%1$d 帧/秒</string>
 </resources>

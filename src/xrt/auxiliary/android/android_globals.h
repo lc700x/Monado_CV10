@@ -98,8 +98,12 @@ android_globals_get_cv10_render_eye_size(void);
 bool
 android_globals_get_cv10_enhanced_render_mode(void);
 
+//! The user's CV10 frame rate cap in frames per second, zero for none.
+int
+android_globals_get_cv10_fps_cap(void);
+
 void
-android_globals_set_cv10_render_settings(int render_eye_size, bool enhanced_render_mode);
+android_globals_set_cv10_render_settings(int render_eye_size, bool enhanced_render_mode, int fps_cap);
 
 //! Take ownership of the supplied ANativeWindow reference.
 void

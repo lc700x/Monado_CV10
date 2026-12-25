@@ -206,6 +206,12 @@ comp_window_android_init_swapchain(struct comp_target *ct, uint32_t width, uint3
 			COMP_INFO(c, "CV10_OUTPUT_RATE %.2f Hz period_ns=%" PRIi64, hz, c->frame_interval_ns);
 		}
 
+		const int fps_cap = android_globals_get_cv10_fps_cap();
+		if (fps_cap > 0 && c->frame_interval_ns < U_TIME_1S_IN_NS / fps_cap) {
+			c->frame_interval_ns = U_TIME_1S_IN_NS / fps_cap;
+			COMP_INFO(c, "CV10_FPS_CAP %d period_ns=%" PRIi64, fps_cap, c->frame_interval_ns);
+		}
+
 		// Experiment: pace at a fixed period instead, such as a multiple of the phone screen's vsync.
 		const long period_us = debug_get_num_option_cv10_frame_period_us();
 		if (period_us > 0) {

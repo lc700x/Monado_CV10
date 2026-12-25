@@ -8,4 +8,7 @@
     <string name="cv10_render_custom">Custom supersampling</string>
     <string name="cv10_render_size_hint">Square render size per eye (pixels)</string>
     <string name="cv10_render_size_error">Enter a size from %1$d to %2$d pixels.</string>
+    <string name="cv10_fps_cap_description">Frame rate cap. A lower cap can make frame timing steadier. Takes effect after the runtime restarts (force stop Monado CV10).</string>
+    <string name="cv10_fps_cap_off">No cap</string>
+    <string name="cv10_fps_cap_value">%1$d fps</string>
 </resources>

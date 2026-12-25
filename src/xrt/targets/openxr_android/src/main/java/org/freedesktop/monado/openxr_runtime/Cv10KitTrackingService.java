@@ -1077,7 +1077,17 @@ public final class Cv10KitTrackingService extends Service {
                 // and openDevice() returns null. Always resolve the current
                 // enumeration before reopening the locator.
                 UsbDevice current = findLocator(usb);
-                if (current != null) device = current;
+                if (current == null) {
+                    // Unplugged: opening the stale handle can only fail, so just wait.
+                    status = "等待定位器重新接入…";
+                    if (sessionHeadAnchor == null) {
+                        latest = null;
+                        clearHands();
+                    }
+                    Thread.sleep(1_000);
+                    continue;
+                }
+                device = current;
                 try {
                     runHuaweiTracking(
                             job,
@@ -1120,11 +1130,7 @@ public final class Cv10KitTrackingService extends Service {
                     handSdkRequested = requestedUseHands;
                     hand6DofRequested = requestedHand6Dof;
                     UsbDevice fresh = findLocator(usb);
-                    if (fresh == null) {
-                        status = "等待定位器重新接入…";
-                        Thread.sleep(500);
-                        continue;
-                    }
+                    if (fresh == null) continue;
                     if (!usb.hasPermission(fresh)) {
                         requestUsbPermission(Cv10KitTrackingService.this, usb, fresh);
                         status = "等待 USB 权限确认…";

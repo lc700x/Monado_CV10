@@ -58,6 +58,7 @@
 
 DEBUG_GET_ONCE_LOG_OPTION(comp_frame_lag_level, "XRT_COMP_FRAME_LAG_LOG_AS_LEVEL", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(cv10_present_trace, "CV10_PRESENT_TRACE", false)
+DEBUG_GET_ONCE_BOOL_OPTION(cv10_deferred_gpu_wait, "CV10_DEFERRED_GPU_WAIT", false)
 #define LOG_FRAME_LAG(...) U_LOG_IFL(debug_get_log_option_comp_frame_lag_level(), u_log_get_global_level(), __VA_ARGS__)
 
 /*
@@ -132,6 +133,17 @@ struct comp_renderer
 	struct comp_settings *settings;
 
 	struct comp_mirror_to_debug_gui mirror_to_debug_gui;
+
+	//! The last submitted frame, whose GPU work may still be running.
+	struct
+	{
+		bool active;
+		bool use_compute;
+		uint64_t frame_id;
+		struct render_gfx gfx;
+		struct render_compute cs;
+		struct chl_frame_state frame_state;
+	} pending;
 
 	//! @}
 
@@ -557,6 +569,55 @@ renderer_close_renderings_and_fences(struct comp_renderer *r)
 }
 
 /*!
+ * Waits for the pending frame's GPU work, then frees what it was using.
+ */
+static void
+renderer_finish_pending_frame(struct comp_renderer *r)
+{
+	if (!r->pending.active) {
+		return;
+	}
+	r->pending.active = false;
+
+	struct comp_compositor *c = r->c;
+
+	/*
+	 * This fixes a lot of validation issues as it makes sure that the
+	 * command buffer has completed and all resources referred by it can
+	 * now be manipulated.
+	 */
+	renderer_wait_queue_idle(r);
+
+	/*
+	 * Free any resources and finalize the scratch images,
+	 * which sends them send to debug UI if it is active.
+	 */
+	chl_frame_state_fini(&r->pending.frame_state);
+
+	// Get timestamps of GPU work (if available).
+	const bool trace = c->is_cv10 && debug_get_bool_option_cv10_present_trace();
+	uint64_t frame_id = r->pending.frame_id;
+	uint64_t gpu_start_ns, gpu_end_ns, gpu_duration_ns;
+	if (render_resources_get_timestamps(&c->nr, &gpu_start_ns, &gpu_end_ns)) {
+		uint64_t now_ns = os_monotonic_get_ns();
+		if (trace) {
+			U_LOG_I("CV10_GPU id=%" PRIu64 " start=%" PRIu64 " end=%" PRIu64 " now=%" PRIu64, frame_id,
+			        gpu_start_ns, gpu_end_ns, now_ns);
+		}
+		comp_target_info_gpu(c->target, frame_id, gpu_start_ns, gpu_end_ns, now_ns);
+	} else if (trace && render_resources_get_duration(&c->nr, &gpu_duration_ns)) {
+		// No calibrated timestamps on this GPU: only the duration is known.
+		U_LOG_I("CV10_GPU id=%" PRIu64 " start=0 end=%" PRIu64, frame_id, gpu_duration_ns);
+	}
+
+	if (r->pending.use_compute) {
+		render_compute_fini(&r->pending.cs);
+	} else {
+		render_gfx_fini(&r->pending.gfx);
+	}
+}
+
+/*!
  * @brief Ensure that target images and renderings are created, if possible.
  *
  * @param r Self pointer
@@ -942,6 +1003,8 @@ renderer_fini(struct comp_renderer *r)
 {
 	struct vk_bundle *vk = &r->c->base.vk;
 
+	renderer_finish_pending_frame(r);
+
 	// Command buffers
 	renderer_close_renderings_and_fences(r);
 
@@ -1122,6 +1185,9 @@ comp_renderer_draw(struct comp_renderer *r)
 		        layer_time, (unsigned)fused_inset);
 	}
 
+	// Its command buffer, pools and semaphores are reused below.
+	renderer_finish_pending_frame(r);
+
 	// Tell the target we are starting to render, for frame timing.
 	comp_target_mark_begin(ct, c->frame.rendering.id, os_monotonic_get_ns());
 
@@ -1262,50 +1328,25 @@ comp_renderer_draw(struct comp_renderer *r)
 		    rect);                     //
 	}
 
-	/*
-	 * This fixes a lot of validation issues as it makes sure that the
-	 * command buffer has completed and all resources referred by it can
-	 * now be manipulated.
-	 *
-	 * This is done after a swap so isn't time critical.
-	 */
-	renderer_wait_queue_idle(r);
+	r->pending.active = true;
+	r->pending.use_compute = use_compute;
+	r->pending.frame_id = frame_id;
+	r->pending.gfx = render_g;
+	r->pending.cs = render_c;
+	r->pending.frame_state = frame_state;
 
 	/*
-	 * Free any resources and finalize the scratch images,
-	 * which sends them send to debug UI if it is active.
+	 * Deferring lets the next frame's pacing sleep overlap this frame's GPU
+	 * work. Android stream buffers are released right after we return, so
+	 * frames that use them still have to wait here.
 	 */
-	chl_frame_state_fini(&frame_state);
-
-	// Check timestamps.
-	if (xret == XRT_SUCCESS) {
-		/*
-		 * Get timestamps of GPU work (if available).
-		 */
-
-		uint64_t gpu_start_ns, gpu_end_ns;
-		if (render_resources_get_timestamps(&c->nr, &gpu_start_ns, &gpu_end_ns)) {
-			uint64_t now_ns = os_monotonic_get_ns();
-			if (trace) {
-				U_LOG_I("CV10_GPU id=%" PRIu64 " start=%" PRIu64 " end=%" PRIu64 " now=%" PRIu64,
-				        frame_id, gpu_start_ns, gpu_end_ns, now_ns);
-			}
-			comp_target_info_gpu(ct, frame_id, gpu_start_ns, gpu_end_ns, now_ns);
-		}
+	const bool defer = c->is_cv10 && debug_get_bool_option_cv10_deferred_gpu_wait() &&
+	                   c->base.layer_accum.android_stream_count == 0;
+	if (!defer) {
+		renderer_finish_pending_frame(r);
 	}
 
-
-	/*
-	 * Free resources.
-	 */
-
-	if (use_compute) {
-		render_compute_fini(&render_c);
-	} else {
-		render_gfx_fini(&render_g);
-	}
-
-	if (present_success) {
+	if (present_success && (!defer || ct->wait_for_present_supported)) {
 		renderer_wait_for_present(r, desired_present_time_ns);
 	}
 

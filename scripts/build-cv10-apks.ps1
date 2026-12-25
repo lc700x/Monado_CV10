@@ -3,7 +3,9 @@ param(
     [switch]$UnifiedPreview,
     [ValidateSet('arm64-v8a','armeabi-v7a')][string]$PreviewAbi,
     [switch]$NoEmbeddedModels,
-    [switch]$NoOfficialHandSdk
+    [switch]$NoOfficialHandSdk,
+    # Override the SNPE SDK. It must match the DSP skeleton on the target device.
+    [string]$SnpeSdk
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -39,7 +41,13 @@ if (!$NoOfficialHandSdk) {
     $repo = Split-Path (Split-Path $root -Parent) -Parent
     $research = Join-Path $repo '.research'
     $kitSdkAssets = Join-Path $research 'kit-sdk-assets'
-    $snpeSdk = Join-Path $research 'qairt_native/qairt/2.26.2.240911'
+    # 2.17 matches the HTP skeleton on the X4000. With 2.26 the SNPE DSP runtime is
+    # unavailable there, the LED detector never loads and controller tracking drops.
+    $snpe217 = 'C:/Qualcomm/AIStack/SNPE/2.17.0.231124'
+    $snpeSdk = if ($SnpeSdk) { $SnpeSdk } elseif (Test-Path -LiteralPath $snpe217) { $snpe217 } else {
+        Write-Warning 'SNPE 2.17 not found; using 2.26, which fails on the X4000.'
+        Join-Path $research 'qairt_native/qairt/2.26.2.240911'
+    }
     if (!(Test-Path -LiteralPath (Join-Path $kitSdkAssets 'cv10-kit-sdk') -PathType Container)) {
         throw "Official hand SDK assets missing: $kitSdkAssets"
     }

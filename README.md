@@ -28,7 +28,7 @@ rc.11 修复冷启动时音频会话查询占住 Android 主线程，导致合�
 
 **v0.1.4-rc.9** 的 ARM64 预览包沿用 `org.cv10.monado.out_of_process.launcher_preview` 和既有签名。设备首页显示 CV10 协商输出，并集中提供头显录屏和系统服务。使用手机手柄时可长按菜单开始或停止录制，文件保存到相册的 `Movies/Monado CV10`。普通手机手柄申请 Android 竖屏，Xbox 界面申请横屏。CF20 和手机的激光俯仰角可在「设置 → 手柄与输入」分别调整。[rc.9 安装包、配套工具与 SHA-256](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.9)
 
-首页的 Shizuku 一键配置可启用手机音量键服务、悬浮窗和持续高刷。Shizuku 未运行时会打开其管理器。新安装的虚拟瞳距为 71 mm，渲染分辨率为每眼 2240×2240，开启中心锐化，眼镜亮度为 4 档，Pocket XR 预览开启宽画布。既有安装优先读取用户设置。公开包包含项目生成的手机模型，支持导入已校准的 CF20 模型。原厂 6DoF 模型和定位模块可在本地构建时加入，见下文的构建参数。[Fold7 交接和实测](https://github.com/RayforLoy/HUAWEI_CV10_EVO/blob/main/docs/fold7-rc9-handoff-20261129.md)
+首页的 Shizuku 一键配置可启用手机音量键服务、悬浮窗和持续高刷。Shizuku 未运行时会打开其管理器。新安装的虚拟瞳距为 71 mm，渲染分辨率为每眼 1600×1600，开启中心锐化，眼镜亮度为 4 档，Pocket XR 预览开启宽画布。既有安装优先读取用户设置。公开包包含项目生成的手机模型，支持导入已校准的 CF20 模型。原厂 6DoF 模型和定位模块可在本地构建时加入，见下文的构建参数。[Fold7 交接和实测](https://github.com/RayforLoy/HUAWEI_CV10_EVO/blob/main/docs/fold7-rc9-handoff-20261129.md)
 
 **v0.1.4-rc.8** 的离线 3D 启动器改用 OpenXR Actions 读取左右手的 `aim/pose`、确认和返回，并通过 `XR_EXT_render_model` 和 `XR_EXT_interaction_render_model` 绘制手柄。模型扩展不可用时仍可使用动作和射线。[rc.8 安装包、配套工具与校验值](https://github.com/RayforLoy/Monado_CV10/releases/tag/v0.1.4-rc.8)
 
@@ -186,9 +186,9 @@ CV10 驱动使用 P40 Pro+ 原厂运行时实测的双眼投影参数。每眼�
 
 | 选项 | 行为 |
 | --- | --- |
-| **关闭超分辨率** | 初始设置。保留普通 OpenXR 的推荐尺寸和 Pocket XR 光学入口原有的每眼 1600×1600。 |
+| **关闭超分辨率** | 保留普通 OpenXR 的推荐尺寸和 Pocket XR 光学入口原有的每眼 1600×1600。 |
 | **华为默认中心密度** | 超分辨率预设。华为桌面和 VR 视频 High 档用 1280×1280 的独立中心纹理覆盖全视场投影范围的 0.4 倍。Monado 兼容普通双目提交，按等效密度请求每眼全视场 3200×3200。 |
-| **自定义超分辨率** | 设定每眼正方形画面的边长，范围 1600–3200 像素。标准 OpenXR 应用根据各自的规则采用推荐尺寸。Pocket XR CV10 光学模式会请求对应尺寸的源画面。 |
+| **自定义超分辨率** | 设定每眼正方形画面的边长，范围 1600–3200 像素，新安装默认 1600。标准 OpenXR 应用根据各自的规则采用推荐尺寸。Pocket XR CV10 光学模式会请求对应尺寸的源画面。 |
 | **启用增强渲染模式（中心锐化）** | 对应 `enableEnhancedRenderMode`，默认开启，可与任一尺寸档位搭配。中心锐化与周围区域之间为平滑过渡，不会在视野中央形成圆形光晕边界；关闭后整幅画面使用普通采样。 |
 
 Pocket XR 光学入口从每眼 1600 提到 3200 时，源画面的像素数增至四倍。普通 OpenXR 多图层合成还受现有中间纹理尺寸限制。原版 Pocket XR 兼容入口和 Half SBS 来源沿用各自的捕获规格。当前新增档位和增强开关尚待构建及设备验证。[原厂档位和增强处理证据](https://github.com/RayforLoy/HUAWEI_CV10_EVO/blob/codex/cv10-phase1/docs/cv10-oem-rendering.md) · [Fold7 已知问题](https://github.com/RayforLoy/HUAWEI_CV10_EVO/blob/codex/cv10-phase1/docs/fold7-openxr-known-issues.md)
@@ -269,7 +269,7 @@ Windows 使用 JDK 17、Python 3、Android SDK Platform 35、Build Tools 34.0.0�
 
 本地构建可指定 `-Pcv10KitSdkAssets=D:/path/to/kit-assets`。在该目录的 `cv10-kit-sdk/` 下放置已核对摘要的 `libarvr_slam.so`、`libVR6Dof.so`、`libc++_shared.so`、`libhiai_ir.so`、`libhiai.so`、`libhcl.so`、`libhiai_hcl_model_runtime.so`、`SDmmm1_fp16_480_640.om` 和按套件文档生成的 `hand-config.bin`。运行时在使用定位功能时校验并从 APK 解出所需的资源。
 
-CV10 初始设置沿用 Fold7 的验收配置，虚拟瞳距 71 mm、单眼渲染 2240×2240、开启中心锐化、眼镜亮度 4 档。Pocket XR 预览初始开启宽画布。已有用户设置优先，系统服务和权限按设备在首页授权。
+CV10 初始设置沿用 Fold7 的验收配置，虚拟瞳距 71 mm、单眼渲染 1600×1600、开启中心锐化、眼镜亮度 4 档。Pocket XR 预览初始开启宽画布。已有用户设置优先，系统服务和权限按设备在首页授权。
 
 公开 APK 内置原创手机模型，机身为 73 × 149 mm，网格按设备坐标存储：局部 +Z 指向屏幕正面，+Y 指向手机顶边，不做烘焙旋转。竖握时模型顶部朝上、屏幕朝向使用者，屏幕平面与射线平行；平托时顶部顺着射线。手机模型保留实际俯仰与滚转，回正校准水平朝向。手机和 CF20 共用肩腕位置估算。
 

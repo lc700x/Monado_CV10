@@ -31,6 +31,19 @@
 
 眼镜外接屏活动模式为 70 Hz，但呈现间隔 p50 为 16.67 ms、p95 为 33.33 ms。`dumpsys SurfaceFlinger` 显示 `pacesetterDisplayId` 是手机内屏（60 Hz）。推断 SurfaceFlinger 按内屏节拍合成外接屏，上限约 60 fps 且在 70 Hz 面板上抖动。实测关闭内屏（`SurfaceControl.setDisplayPowerMode`，设备不休眠，亮屏/熄屏各两轮，每轮 20 秒）无效：`pacesetterDisplayId` 仍是内屏，vsync 变为合成节拍，呈现反馈时间戳停在熄屏时刻，运行时仍在渲染但无法得知帧是否到达眼镜。亮屏两轮均为 53.7 次/秒。因此不做“VR 时关闭手机屏幕”。合成器 GPU 时间 p50 约 13.9 ms，70 Hz 的帧预算是 14.3 ms，即使节拍解除，余量也很小。
 
+## 佩戴对照（2026-12-26，用户观察）
+
+X4000，`hello_xr`，用户戴眼镜逐项比较，每项一次，非盲测。首轮默认设置观察到转头时拖影。
+
+| 改动 | 用户判断 |
+| --- | --- |
+| `CV10_HEAD_PREDICT=false` | 与开启差不多 |
+| `CV10_FRAME_PERIOD_US=33333`（30 fps） | 转头时差不多 |
+| `U_PACING_COMP_PRESENT_TO_DISPLAY_OFFSET_MS=15`（默认 4） | 更差 |
+| `CV10_DEFERRED_GPU_WAIT=false` | 转头时差不多 |
+
+默认值全部保持不变。转头拖影的原因尚未找到；下一步需要测量实际的运动到光子延迟（例如用慢动作视频同时拍摄镜片与头显移动）。
+
 ## 固定帧周期对照（2026-12-26）
 
 `debug.xrt.CV10_FRAME_PERIOD_US`（默认 0，即按面板刷新率）把 CV10 的帧周期固定为给定值。`hello_xr` 静止画面，每种两轮，每轮 20 秒，电池 39.5–40.1°C。

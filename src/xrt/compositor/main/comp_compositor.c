@@ -440,6 +440,9 @@ compositor_destroy(struct xrt_compositor *xc)
 	// Need to do this as early as possible.
 	u_var_remove_root(c);
 
+	// First, a pending frame may still be using the scratch images and swapchains.
+	comp_renderer_destroy(&c->r);
+
 	// Destroy any Vulkan resources, even if not used.
 	chl_scratch_free_resources(&c->scratch, &c->nr);
 
@@ -451,8 +454,6 @@ compositor_destroy(struct xrt_compositor *xc)
 
 	// Must be destroyed before Vulkan.
 	comp_swapchain_shared_destroy(&c->base.cscs, vk);
-
-	comp_renderer_destroy(&c->r);
 
 #ifdef XRT_FEATURE_WINDOW_PEEK
 	comp_window_peek_destroy(&c->peek);
